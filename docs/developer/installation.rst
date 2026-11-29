@@ -106,8 +106,9 @@ From the repository root, run tests with:
 
 To run a focused Django test, pass its dotted module, class, or method
 path to ``./runtests``. Run sample app tests separately because they use
-different models. Websocket tests use pytest rather than Django's runner.
-Set ``WIFI_MESH=1`` for focused WiFi mesh integration tests.
+different models. Websocket labels run through pytest; run them separately
+from Django labels. Set ``WIFI_MESH=1`` for focused WiFi mesh integration
+tests.
 
 Run QA checks:
 
