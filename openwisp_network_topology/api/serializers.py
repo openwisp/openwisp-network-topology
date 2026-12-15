@@ -197,6 +197,11 @@ class NodeSerializer(BaseNodeLinkSerializer):
         )
         read_only_fields = ("created", "modified")
 
+    def filter_fields(self):
+        super().filter_fields()
+        # A node can inherit its organization from its topology.
+        self.fields["organization"].required = False
+
 
 class LinkSerializer(BaseNodeLinkSerializer):
     user_properties = serializers.JSONField(

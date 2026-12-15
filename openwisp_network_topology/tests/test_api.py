@@ -725,6 +725,7 @@ class TestApi(
             response = self.client.post(path, data, content_type="application/json")
         self.assertEqual(response.status_code, 201)
         self.assertEqual(response.data["topology"], self.topology.pk)
+        self.assertEqual(response.data["organization"], self.topology.organization_id)
         self.assertEqual(response.data["label"], "test-node")
         self.assertEqual(response.data["addresses"], ["192.168.0.1"])
 
@@ -777,6 +778,7 @@ class TestApi(
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data["label"], "change-node")
         self.assertEqual(response.data["addresses"], ["192.168.0.1", "192.168.0.2"])
+        self.assertEqual(response.data["organization"], self.node1.organization_id)
 
     def test_node_patch_api(self):
         path = reverse("node_detail", args=(self.node1.pk,))
@@ -928,3 +930,19 @@ class TestApi(
         response = self.client.delete(path)
         self.assertEqual(response.status_code, 204)
         self.assertEqual(Link.objects.count(), 0)
+
+    def test_node_create_rejects_unmanaged_topology(self):
+        other_org = self._create_org(name="Other organization")
+        for topology in (
+            self._create_topology(organization=other_org),
+            self._create_topology(organization=None),
+        ):
+            with self.subTest(organization=topology.organization_id):
+                response = self.client.post(
+                    reverse("node_list"),
+                    {"topology": topology.pk, "label": "Unmanaged node"},
+                    content_type="application/json",
+                )
+                self.assertEqual(response.status_code, 400)
+                self.assertIn("topology", response.data)
+                self.assertFalse(Node.objects.filter(label="Unmanaged node").exists())
