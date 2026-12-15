@@ -6,7 +6,7 @@ from django.db import transaction
 from django.test import TestCase
 
 from openwisp_users.tests.utils import TestOrganizationMixin
-from openwisp_utils.tests import catch_signal
+from openwisp_utils.tests import capture_stdout, catch_signal
 
 from ..tasks import handle_disabled_organization
 from ..utils import is_write_blocked, link_status_changed
@@ -374,3 +374,24 @@ class TestLink(TestOrganizationMixin, CreateGraphObjectsMixin, TestCase):
                 link.save()
             link.refresh_from_db()
             self.assertEqual(link.cost, 1)
+
+    @capture_stdout()
+    def test_cleanup_continues_after_broadcast_failure(self, output):
+        topology = self.topology_model.objects.first()
+        source, target = self._get_nodes()
+        first_link = self._create_link(topology=topology, source=source, target=target)
+        second_link = self._create_link(topology=topology, source=target, target=source)
+        with mock.patch(
+            "openwisp_network_topology.base.link.update_topology.send",
+            side_effect=RuntimeError("channel layer unavailable"),
+        ) as mocked_broadcast, catch_signal(link_status_changed) as handler:
+            self.link_model.mark_down(
+                self.link_model.objects.filter(pk__in=[first_link.pk, second_link.pk])
+            )
+        first_link.refresh_from_db()
+        second_link.refresh_from_db()
+        self.assertEqual(first_link.status, "down")
+        self.assertEqual(second_link.status, "down")
+        self.assertEqual(handler.call_count, 2)
+        self.assertEqual(mocked_broadcast.call_count, 2)
+        self.assertEqual(output.getvalue().count("RuntimeError"), 2)

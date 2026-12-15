@@ -20,6 +20,7 @@ from openwisp_users.mixins import ShareableOrgMixin
 from openwisp_utils.base import TimeStampedEditableModel
 
 from .. import settings as app_settings
+from ..contextmanagers import log_failure
 from ..signals import update_topology
 from ..utils import link_status_changed, print_info, validate_organization_enabled
 
@@ -233,8 +234,11 @@ class AbstractLink(ShareableOrgMixin, TimeStampedEditableModel):
             )
             link.status = link._initial_status = "down"
             link.status_changed = link.modified = timestamp
-            update_topology.send(sender=cls, topology=link.topology)
-            link.send_status_changed_signal()
+            # A failed broadcast must not suppress peer updates or later cleanup.
+            with log_failure("broadcast", link):
+                update_topology.send(sender=cls, topology=link.topology)
+            with log_failure("notify status change", link):
+                link.send_status_changed_signal()
 
     @classmethod
     def mark_organization_links_down(cls, organization_id):

@@ -81,6 +81,7 @@ class TestWifiMeshIntegration(TopologyTestMixin, TransactionTestCase):
                 '"OPENIWSP_NETWORK_TOPOLOGY_WIFI_MESH_INTEGRATION" is set to "False".',
             )
 
+    @freeze_time()
     def test_mesh_excludes_disabled_organization(self):
         _, org = self._populate_mesh(SIMPLE_MESH_DATA)
         Topology.objects.filter(organization=org).delete()
@@ -90,6 +91,7 @@ class TestWifiMeshIntegration(TopologyTestMixin, TransactionTestCase):
         create_mesh_topology.delay(organization_ids=(org.id,))
         self.assertEqual(Topology.objects.filter(organization=org).count(), 0)
 
+    @freeze_time()
     def test_intermediate_topologies_excludes_deactivated_device(self):
         devices, org = self._populate_mesh(SIMPLE_MESH_DATA)
         device = devices[0]
