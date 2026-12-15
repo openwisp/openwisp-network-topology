@@ -395,3 +395,36 @@ class TestLink(TestOrganizationMixin, CreateGraphObjectsMixin, TestCase):
         self.assertEqual(handler.call_count, 2)
         self.assertEqual(mocked_broadcast.call_count, 2)
         self.assertEqual(output.getvalue().count("RuntimeError"), 2)
+
+    def test_cannot_reassign_disabled_organization(self):
+        disabled_org = self._create_org(name="disabled")
+        active_org = self._create_org(name="active")
+        topology = self._create_topology(organization=None)
+        source = self._create_node(topology=topology, organization=disabled_org)
+        target = self._create_node(
+            topology=topology, organization=disabled_org, addresses=["192.168.0.2"]
+        )
+        link = self._create_link(topology=topology, source=source, target=target)
+        active_source = self._create_node(
+            topology=topology, organization=active_org, addresses=["192.168.0.3"]
+        )
+        active_target = self._create_node(
+            topology=topology, organization=active_org, addresses=["192.168.0.4"]
+        )
+        disabled_org.is_active = False
+        disabled_org.save(update_fields=["is_active"])
+        link.source = active_source
+        link.target = active_target
+        link.organization = active_org
+
+        with self.subTest("validation"):
+            with self.assertRaises(ValidationError):
+                link.full_clean()
+
+        with self.subTest("direct save"):
+            with self.assertRaises(ValidationError):
+                link.save()
+            link.refresh_from_db()
+            self.assertEqual(link.organization_id, disabled_org.pk)
+            self.assertEqual(link.source_id, source.pk)
+            self.assertEqual(link.target_id, target.pk)

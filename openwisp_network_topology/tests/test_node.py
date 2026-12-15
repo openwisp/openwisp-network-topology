@@ -243,3 +243,22 @@ class TestNode(CreateGraphObjectsMixin, TestOrganizationMixin, TestCase):
                 node.save()
             node.refresh_from_db()
             self.assertEqual(node.label, "original")
+
+    def test_cannot_reassign_disabled_organization(self):
+        disabled_org = self._get_org()
+        active_org = self._create_org(name="active")
+        topology = self._create_topology(organization=None)
+        node = self._create_node(topology=topology, organization=disabled_org)
+        disabled_org.is_active = False
+        disabled_org.save(update_fields=["is_active"])
+        node.organization = active_org
+
+        with self.subTest("validation"):
+            with self.assertRaises(ValidationError):
+                node.full_clean()
+
+        with self.subTest("direct save"):
+            with self.assertRaises(ValidationError):
+                node.save()
+            node.refresh_from_db()
+            self.assertEqual(node.organization_id, disabled_org.pk)

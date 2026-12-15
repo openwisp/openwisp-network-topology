@@ -15,6 +15,9 @@ Providing arguments: ['link']
 DISABLED_ORGANIZATION_ERROR = _(
     "This object belongs to a disabled organization and cannot be modified."
 )
+DEACTIVATED_DEVICE_ERROR = _(
+    "This object belongs to a deactivated device and cannot be modified."
+)
 
 
 def is_write_blocked(obj):
@@ -35,6 +38,8 @@ def is_write_blocked(obj):
 def validate_organization_enabled(*objects):
     for obj in objects:
         if is_write_blocked(obj):
+            if hasattr(obj, "is_deactivated") and obj.is_deactivated():
+                raise ValidationError(DEACTIVATED_DEVICE_ERROR)
             raise ValidationError(DISABLED_ORGANIZATION_ERROR)
 
 
@@ -111,3 +116,25 @@ def get_visualizer_urls(views_module):
         ),
     ]
     return urls
+
+
+def validate_organization_write(instance, *relations):
+    """Check incoming and stored ownership so reassignment cannot bypass policy.
+
+    Reload stored ownership on both validation and save: an organization may
+    have been disabled between those calls.
+    """
+    objects = [instance] + [getattr(instance, name) for name in relations]
+    validate_organization_enabled(*objects)
+    if instance._state.adding:
+        return
+    related_fields = ["organization"] + [f"{name}__organization" for name in relations]
+    queryset = type(instance).objects.filter(pk=instance.pk)
+    if hasattr(instance, "get_queryset"):
+        # The optional integration extends this hook with device relations.
+        # Validation needs their state, not the admin's display-only fields.
+        queryset = instance.get_queryset(queryset).defer(None)
+    previous = queryset.select_related(*related_fields).first()
+    if previous:
+        objects = [previous] + [getattr(previous, name) for name in relations]
+        validate_organization_enabled(*objects)

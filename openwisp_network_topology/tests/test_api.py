@@ -548,7 +548,7 @@ class TestApi(
             "organization": self._get_org().pk,
             "parser": "netdiff.OlsrParser",
         }
-        with self.assertNumQueries(13):
+        with self.assertNumQueries(14):
             response = self.client.put(path, data, content_type="application/json")
         self.topology.refresh_from_db()
         self.assertEqual(self.topology.label, "ChangeTestNetwork")
@@ -604,7 +604,7 @@ class TestApi(
             "strategy": "fetch",
             "url": "http://127.0.0.1:9090",
         }
-        with self.assertNumQueries(13):
+        with self.assertNumQueries(14):
             response = self.client.put(path, data, content_type="application/json")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data["strategy"], "fetch")
@@ -623,7 +623,7 @@ class TestApi(
             "strategy": "receive",
             "key": 12345,
         }
-        with self.assertNumQueries(13):
+        with self.assertNumQueries(14):
             response = self.client.put(path, data, content_type="application/json")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data["strategy"], "receive")
@@ -635,7 +635,7 @@ class TestApi(
         data = {
             "label": "ChangeTestNetwork",
         }
-        with self.assertNumQueries(12):
+        with self.assertNumQueries(13):
             response = self.client.patch(path, data, content_type="application/json")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data["label"], "ChangeTestNetwork")
@@ -811,7 +811,7 @@ class TestApi(
             "user_properties": {},
         }
         path = reverse("node_detail", args=(self.node1.pk,))
-        with self.assertNumQueries(13):
+        with self.assertNumQueries(14):
             response = self.client.put(path, data, content_type="application/json")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data["label"], "change-node")
@@ -820,7 +820,7 @@ class TestApi(
     def test_node_patch_api(self):
         path = reverse("node_detail", args=(self.node1.pk,))
         data = {"label": "change-node"}
-        with self.assertNumQueries(12):
+        with self.assertNumQueries(13):
             response = self.client.patch(path, data, content_type="application/json")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data["label"], "change-node")
@@ -946,7 +946,7 @@ class TestApi(
             "properties": {},
             "user_properties": {"user": "tester"},
         }
-        with self.assertNumQueries(15):
+        with self.assertNumQueries(17):
             response = self.client.put(path, data, content_type="application/json")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data["cost"], 21.0)
@@ -956,7 +956,7 @@ class TestApi(
     def test_link_patch_api(self):
         path = reverse("link_detail", args=(self.link.pk,))
         data = {"cost": 50.0}
-        with self.assertNumQueries(12):
+        with self.assertNumQueries(14):
             response = self.client.patch(path, data, content_type="application/json")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data["cost"], 50.0)

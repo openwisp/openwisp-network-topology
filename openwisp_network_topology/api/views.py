@@ -203,7 +203,7 @@ class NodeDetailView(
     FilterByOrganizationManaged,
     generics.RetrieveUpdateDestroyAPIView,
 ):
-    queryset = Node.objects.all().select_related("topology")
+    queryset = Node.get_queryset(Node.objects.all()).defer(None)
     serializer_class = NodeSerializer
 
 
@@ -226,10 +226,14 @@ class LinkDetailView(
     FilterByOrganizationManaged,
     generics.RetrieveUpdateDestroyAPIView,
 ):
-    queryset = Link.objects.select_related(
-        "topology__organization",
-        "source__organization",
-        "target__organization",
+    queryset = (
+        Link.get_queryset(Link.objects.all())
+        .defer(None)
+        .select_related(
+            "topology__organization",
+            "source__organization",
+            "target__organization",
+        )
     )
     serializer_class = LinkSerializer
 

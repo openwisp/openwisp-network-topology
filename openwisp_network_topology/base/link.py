@@ -22,7 +22,7 @@ from openwisp_utils.base import TimeStampedEditableModel
 from .. import settings as app_settings
 from ..contextmanagers import log_failure
 from ..signals import update_topology
-from ..utils import link_status_changed, print_info, validate_organization_enabled
+from ..utils import link_status_changed, print_info, validate_organization_write
 
 
 class AbstractLink(ShareableOrgMixin, TimeStampedEditableModel):
@@ -69,7 +69,7 @@ class AbstractLink(ShareableOrgMixin, TimeStampedEditableModel):
         self._initial_status = self.status
 
     def save(self, *args, **kwargs):
-        validate_organization_enabled(self, self.topology, self.source, self.target)
+        validate_organization_write(self, "topology", "source", "target")
         super().save(*args, **kwargs)
         if self.status != self._initial_status:
             self.send_status_changed_signal()
@@ -112,7 +112,7 @@ class AbstractLink(ShareableOrgMixin, TimeStampedEditableModel):
             raise ValidationError(errors)
 
     def validate_organization(self):
-        validate_organization_enabled(self.topology, self.source, self.target)
+        validate_organization_write(self, "topology", "source", "target")
         if self.topology.organization_id is None:
             # Shared link is only created between nodes of
             # two different organizations.
@@ -189,11 +189,20 @@ class AbstractLink(ShareableOrgMixin, TimeStampedEditableModel):
         """
         source_needle = '"{}"'.format(source)
         target_needle = '"{}"'.format(target)
-        qs = cls.objects.select_related(
-            "topology__organization", "source__organization", "target__organization"
-        ).annotate(
-            _source_addresses_text=Cast("source__addresses", output_field=TextField()),
-            _target_addresses_text=Cast("target__addresses", output_field=TextField()),
+        qs = (
+            cls.get_queryset(cls.objects.all())
+            .defer(None)
+            .select_related(
+                "topology__organization", "source__organization", "target__organization"
+            )
+            .annotate(
+                _source_addresses_text=Cast(
+                    "source__addresses", output_field=TextField()
+                ),
+                _target_addresses_text=Cast(
+                    "target__addresses", output_field=TextField()
+                ),
+            )
         )
         q = Q(
             _source_addresses_text__contains=source_needle,
@@ -254,7 +263,7 @@ class AbstractLink(ShareableOrgMixin, TimeStampedEditableModel):
 
     @classmethod
     def get_queryset(cls, qs):
-        """admin list queryset"""
+        """Load related objects for admin display and write validation."""
         return qs.select_related("organization", "topology", "source", "target")
 
 

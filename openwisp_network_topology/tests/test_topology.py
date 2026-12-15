@@ -722,3 +722,26 @@ class TestTopology(CreateOrgMixin, CreateGraphObjectsMixin, LoadMixin, TestCase)
         self.assertEqual(link.source_id, source.pk)
         self.assertEqual(link.target_id, target.pk)
         self.assertIn("ValidationError", output.getvalue())
+
+    def test_direct_save_disabled_organization(self):
+        topology = self.topology_model.objects.first()
+        original_label = topology.label
+        topology.organization.is_active = False
+        topology.organization.save(update_fields=["is_active"])
+
+        with self.subTest("create"):
+            new_topology = self.topology_model(
+                label="blocked", organization=topology.organization
+            )
+            with self.assertRaises(ValidationError):
+                new_topology.save()
+            self.assertEqual(
+                self.topology_model.objects.filter(pk=new_topology.pk).count(), 0
+            )
+
+        with self.subTest("update"):
+            topology.label = "changed"
+            with self.assertRaises(ValidationError):
+                topology.save(update_fields=["label"])
+            topology.refresh_from_db()
+            self.assertEqual(topology.label, original_label)

@@ -24,7 +24,7 @@ from ..contextmanagers import log_failure
 from ..settings import PARSERS, TIMEOUT
 from ..signals import update_topology
 from ..tasks import handle_update_topology
-from ..utils import is_write_blocked, print_info, validate_organization_enabled
+from ..utils import is_write_blocked, print_info, validate_organization_write
 
 logger = logging.getLogger(__name__)
 
@@ -94,17 +94,7 @@ class AbstractTopology(ShareableOrgMixin, TimeStampedEditableModel):
         return reverse("topology_detail", args=[self.pk])
 
     def clean(self):
-        validate_organization_enabled(self)
-        if not self._state.adding:
-            # Reassignment must not move a topology out of a disabled organization.
-            previous = (
-                type(self)
-                .objects.select_related("organization")
-                .filter(pk=self.pk)
-                .first()
-            )
-            if previous and previous.organization_id != self.organization_id:
-                validate_organization_enabled(previous)
+        validate_organization_write(self)
         if self.strategy == "fetch" and not self.url:
             raise ValidationError(
                 {"url": [_("an url must be specified when using FETCH strategy")]}
@@ -441,6 +431,10 @@ class AbstractTopology(ShareableOrgMixin, TimeStampedEditableModel):
             print_info("Saving topology {0}".format(topology))
             with log_failure("save_snapshot", topology):
                 topology.save_snapshot()
+
+    def save(self, *args, **kwargs):
+        validate_organization_write(self)
+        super().save(*args, **kwargs)
 
 
 @receiver(post_save, sender=swapper.get_model_name("topology", "Topology"))

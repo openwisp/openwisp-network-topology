@@ -30,7 +30,8 @@ This additional and optional module provides the following features:
 This integration makes the whole system a lot faster in detecting
 important events in the network.
 
-When a device is deactivated, its links are marked down. These
+When a device is deactivated, its links are marked down. Updates to its
+existing topology nodes and links are blocked, except for cleanup. These
 restrictions end when the device is reactivated and its organization is
 enabled. Existing device-node relationships are retained. For OpenVPN,
 WireGuard, and ZeroTier nodes first seen while matching was blocked, run

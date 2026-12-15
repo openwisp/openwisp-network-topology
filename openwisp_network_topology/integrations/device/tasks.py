@@ -8,7 +8,9 @@ from . import settings as app_settings
 def create_device_node_relation(node_pk):
     Node = swapper.load_model("topology", "Node")
     DeviceNode = swapper.load_model("topology_device", "DeviceNode")
-    node = Node.objects.select_related("topology").get(pk=node_pk)
+    node = Node.objects.select_related(
+        "organization", "topology__organization", "devicenode__device"
+    ).get(pk=node_pk)
     DeviceNode.auto_create(node)
 
 

@@ -218,9 +218,10 @@ class LinkSerializer(BaseNodeLinkSerializer):
         # separate query per field when a new instance is validated
         fields = super().get_fields()
         for field_name in ("topology", "source", "target"):
-            fields[field_name].queryset = fields[field_name].queryset.select_related(
-                "organization"
-            )
+            queryset = fields[field_name].queryset
+            if field_name in ("source", "target"):
+                queryset = Node.get_queryset(queryset).defer(None)
+            fields[field_name].queryset = queryset.select_related("organization")
         return fields
 
     class Meta:

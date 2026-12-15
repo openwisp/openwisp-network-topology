@@ -11,7 +11,7 @@ from swapper import get_model_name, load_model
 
 from openwisp_utils.base import UUIDModel
 
-from ....utils import is_write_blocked
+from ....utils import is_write_blocked, validate_organization_enabled
 from .. import settings as app_settings
 
 logger = logging.getLogger(__name__)
@@ -106,8 +106,14 @@ class AbstractDeviceNode(UUIDModel):
             config__vpnclient__cert__common_name=common_name
         ) & cls._device_filter(node)
         device = (
-            Device.objects.only(
-                "id", "name", "last_ip", "management_ip", "organization_id"
+            Device.objects.select_related("organization")
+            .only(
+                "id",
+                "name",
+                "last_ip",
+                "management_ip",
+                "_is_deactivated",
+                "organization__is_active",
             )
             .filter(device_filter)
             .first()
@@ -134,8 +140,14 @@ class AbstractDeviceNode(UUIDModel):
             config__vpnclient__ip__ip_address__in=ip_addresses
         ) & cls._device_filter(node)
         device = (
-            Device.objects.only(
-                "id", "name", "last_ip", "management_ip", "organization_id"
+            Device.objects.select_related("organization")
+            .only(
+                "id",
+                "name",
+                "last_ip",
+                "management_ip",
+                "_is_deactivated",
+                "organization__is_active",
             )
             .filter(device_filter)
             .first()
@@ -160,8 +172,14 @@ class AbstractDeviceNode(UUIDModel):
             config__vpnclient__secret__startswith=zerotier_member_id
         ) & cls._device_filter(node)
         device = (
-            Device.objects.only(
-                "id", "name", "last_ip", "management_ip", "organization_id"
+            Device.objects.select_related("organization")
+            .only(
+                "id",
+                "name",
+                "last_ip",
+                "management_ip",
+                "_is_deactivated",
+                "organization__is_active",
             )
             .filter(device_filter)
             .first()
@@ -183,8 +201,14 @@ class AbstractDeviceNode(UUIDModel):
             mac_address__iexact=node.addresses[0].rpartition("@")[0]
         ) & cls._device_filter(node)
         device = (
-            Device.objects.only(
-                "id", "name", "last_ip", "management_ip", "organization_id"
+            Device.objects.select_related("organization")
+            .only(
+                "id",
+                "name",
+                "last_ip",
+                "management_ip",
+                "_is_deactivated",
+                "organization__is_active",
             )
             .filter(device_filter)
             .first()
@@ -270,6 +294,25 @@ class AbstractDeviceNode(UUIDModel):
             if "openwisp_monitoring.device" in settings.INSTALLED_APPS:
                 run_checks = import_string(trigger_device_checks_path)
                 run_checks.delay(device_node.device.pk, recovery=link.status == "up")
+
+    def save(self, *args, **kwargs):
+        validate_organization_enabled(self.device, self.node, self.node.topology)
+        if not self._state.adding:
+            previous = (
+                type(self)
+                .objects.select_related(
+                    "device__organization",
+                    "node__organization",
+                    "node__topology__organization",
+                )
+                .filter(pk=self.pk)
+                .first()
+            )
+            if previous:
+                validate_organization_enabled(
+                    previous.device, previous.node, previous.node.topology
+                )
+        super().save(*args, **kwargs)
 
 
 class AbstractWifiMesh(UUIDModel):
