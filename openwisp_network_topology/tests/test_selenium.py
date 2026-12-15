@@ -1,4 +1,4 @@
-from django.contrib.staticfiles.testing import StaticLiveServerTestCase
+from channels.testing import ChannelsLiveServerTestCase
 from django.test import tag
 from django.urls import reverse
 from selenium.common.exceptions import ElementClickInterceptedException
@@ -17,12 +17,15 @@ Topology = load_model("topology", "Topology")
 
 
 @tag("selenium_tests")
+# Daphne needs the file-backed test database configured for this suite.
+@tag("no_parallel")
 class TestTopologyGraphVisualizer(
     TestOrganizationMixin,
     CreateGraphObjectsMixin,
     LoadMixin,
     SeleniumTestMixin,
-    StaticLiveServerTestCase,
+    # The visualizer opens a WebSocket as well as loading the HTTP page.
+    ChannelsLiveServerTestCase,
 ):
     app_label = "topology"
     node_model = Node
