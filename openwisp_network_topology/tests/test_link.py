@@ -353,3 +353,24 @@ class TestLink(TestOrganizationMixin, CreateGraphObjectsMixin, TestCase):
                     organization.save(update_fields=["is_active"])
                     raise ValueError("rollback")
         mocked_delay.assert_not_called()
+
+    def test_direct_save_disabled_organization(self):
+        topology = self.topology_model.objects.first()
+        source, target = self._get_nodes()
+        link = topology._create_link(source=source, target=target, cost=1)
+        link.save()
+        topology.organization.is_active = False
+        topology.organization.save(update_fields=["is_active"])
+
+        with self.subTest("create"):
+            new_link = topology._create_link(source=source, target=target, cost=2)
+            with self.assertRaises(ValidationError):
+                new_link.save()
+            self.assertEqual(self.link_model.objects.filter(pk=new_link.pk).count(), 0)
+
+        with self.subTest("update"):
+            link.cost = 3
+            with self.assertRaises(ValidationError):
+                link.save()
+            link.refresh_from_db()
+            self.assertEqual(link.cost, 1)

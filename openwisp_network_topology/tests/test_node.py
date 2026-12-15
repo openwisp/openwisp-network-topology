@@ -223,3 +223,23 @@ class TestNode(CreateGraphObjectsMixin, TestOrganizationMixin, TestCase):
         node = topology._create_node(addresses=["192.168.0.10"], label="test node")
         with self.assertRaises(ValidationError):
             node.full_clean()
+
+    def test_direct_save_disabled_organization(self):
+        topology = self.topology_model.objects.first()
+        node = topology._create_node(addresses=["192.168.0.10"], label="original")
+        node.save()
+        topology.organization.is_active = False
+        topology.organization.save(update_fields=["is_active"])
+
+        with self.subTest("create"):
+            new_node = topology._create_node(addresses=["192.168.0.11"])
+            with self.assertRaises(ValidationError):
+                new_node.save()
+            self.assertEqual(self.node_model.objects.filter(pk=new_node.pk).count(), 0)
+
+        with self.subTest("update"):
+            node.label = "changed"
+            with self.assertRaises(ValidationError):
+                node.save()
+            node.refresh_from_db()
+            self.assertEqual(node.label, "original")

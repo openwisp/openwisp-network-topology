@@ -1022,6 +1022,8 @@ class TestApi(
                 "cost": 1,
             },
             update_payload={"cost_text": "changed"},
+            # The serializer excludes the disabled topology before the write
+            # permission check, so even a superuser receives a field error.
             superuser_expected={
                 "create": {
                     "status": 400,

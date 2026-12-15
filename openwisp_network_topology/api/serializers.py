@@ -182,6 +182,14 @@ class NodeSerializer(BaseNodeLinkSerializer):
     addresses = serializers.JSONField(initial=[])
     user_properties = serializers.JSONField(initial={})
 
+    def get_fields(self):
+        fields = super().get_fields()
+        # The save guard checks the submitted topology as well as the node.
+        fields["topology"].queryset = fields["topology"].queryset.select_related(
+            "organization"
+        )
+        return fields
+
     class Meta:
         model = Node
         fields = (

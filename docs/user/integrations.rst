@@ -22,11 +22,16 @@ This additional and optional module provides the following features:
   You can enable this by setting
   :ref:`OPENWISP_NETWORK_TOPOLOGY_WIFI_MESH_INTEGRATION
   <openwisp_network_topology_wifi_mesh_integration>` to ``True``.
+  Generation excludes disabled organizations and deactivated devices.
+- automatic device-node relationships, including those created by the
+  :ref:`create_device_nodes <network_topology_create_device_nodes>`
+  command, skip deactivated devices and devices in disabled organizations.
 
 This integration makes the whole system a lot faster in detecting
 important events in the network.
 
-When a device is deactivated, its links are marked down.
+When a device is deactivated, its links are marked down. Normal processing
+resumes when the device is reactivated and its organization is enabled.
 
 .. include:: /partials/settings-note.rst
 

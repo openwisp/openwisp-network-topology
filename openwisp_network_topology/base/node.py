@@ -66,6 +66,7 @@ class AbstractNode(ShareableOrgMixin, TimeStampedEditableModel):
             self.properties = {}
 
     def save(self, *args, **kwargs):
+        validate_organization_enabled(self, self.topology)
         super().save(*args, **kwargs)
 
     @property

@@ -550,7 +550,9 @@ class TestControllerIntegration(Base, TransactionTestCase):
         topology.organization.is_active = False
         topology.organization.save(update_fields=["is_active"])
         link.status = "up"
-        link.save()
+        # An already queued status signal must also respect the restriction,
+        # independently of the model save guard.
+        link.send_status_changed_signal()
         device.refresh_from_db()
         self.assertEqual(device.management_ip, None)
         mocked_run_checks.assert_not_called()

@@ -8,7 +8,7 @@ from django.test import TestCase
 from freezegun import freeze_time
 from netdiff import OlsrParser
 
-from openwisp_utils.tests import capture_any_output
+from openwisp_utils.tests import capture_any_output, capture_stdout
 
 from ..tasks import handle_update_topology
 from .utils import CreateGraphObjectsMixin, CreateOrgMixin, LoadMixin
@@ -681,3 +681,44 @@ class TestTopology(CreateOrgMixin, CreateGraphObjectsMixin, LoadMixin, TestCase)
         handle_update_topology(topology.pk, diff)
         self.assertEqual(self.node_model.objects.count(), node_count)
         self.assertEqual(self.link_model.objects.count(), link_count)
+
+    @capture_stdout()
+    def test_shared_topology_skips_blocked_new_link(self, output):
+        topology = self._create_topology(label="shared", organization=None)
+        disabled_org = self._create_org(name="disabled")
+        active_org = self._create_org(name="active")
+        blocked_node = self._create_node(
+            topology=topology, organization=disabled_org, addresses=["10.0.0.1"]
+        )
+        source = self._create_node(
+            topology=topology, organization=active_org, addresses=["10.0.0.2"]
+        )
+        target = self._create_node(
+            topology=topology, organization=active_org, addresses=["10.0.0.3"]
+        )
+        disabled_org.is_active = False
+        disabled_org.save(update_fields=["is_active"])
+        topology._update_added_items(
+            {
+                "links": [
+                    {
+                        "source": blocked_node.netjson_id,
+                        "target": source.netjson_id,
+                        "cost": 1,
+                        "cost_text": "",
+                        "properties": {},
+                    },
+                    {
+                        "source": source.netjson_id,
+                        "target": target.netjson_id,
+                        "cost": 1,
+                        "cost_text": "",
+                        "properties": {},
+                    },
+                ]
+            }
+        )
+        link = topology.link_set.get()
+        self.assertEqual(link.source_id, source.pk)
+        self.assertEqual(link.target_id, target.pk)
+        self.assertIn("ValidationError", output.getvalue())

@@ -68,6 +68,7 @@ class AbstractLink(ShareableOrgMixin, TimeStampedEditableModel):
         self._initial_status = self.status
 
     def save(self, *args, **kwargs):
+        validate_organization_enabled(self, self.topology, self.source, self.target)
         super().save(*args, **kwargs)
         if self.status != self._initial_status:
             self.send_status_changed_signal()
@@ -224,8 +225,16 @@ class AbstractLink(ShareableOrgMixin, TimeStampedEditableModel):
     @classmethod
     def mark_down(cls, queryset):
         for link in queryset.filter(status="up").select_related("topology").iterator():
-            link.status = "down"
-            link.save()
+            # Cleanup must bypass write restrictions, but each transition still
+            # needs its signal so active peer devices receive the status change.
+            timestamp = now()
+            cls.objects.filter(pk=link.pk).update(
+                status="down", status_changed=timestamp, modified=timestamp
+            )
+            link.status = link._initial_status = "down"
+            link.status_changed = link.modified = timestamp
+            update_topology.send(sender=cls, topology=link.topology)
+            link.send_status_changed_signal()
 
     @classmethod
     def mark_organization_links_down(cls, organization_id):

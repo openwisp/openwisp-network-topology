@@ -247,8 +247,11 @@ class AbstractTopology(ShareableOrgMixin, TimeStampedEditableModel):
                 properties=link_dict["properties"],
                 topology=self,
             )
-            link.full_clean()
-            link.save()
+            # A disabled endpoint must not stop updates for active organizations
+            # sharing this topology.
+            with log_failure("add", link):
+                link.full_clean()
+                link.save()
 
     def _update_node_properties(self, node, node_dict, section):
         changed = False
@@ -407,12 +410,14 @@ class AbstractTopology(ShareableOrgMixin, TimeStampedEditableModel):
         - logs failures
         - calls delete_expired_links()
         """
-        queryset = cls.objects.filter(published=True, strategy="fetch").filter(
-            Q(organization__is_active=True) | Q(organization__isnull=True)
+        queryset = (
+            cls.objects.filter(published=True, strategy="fetch")
+            .filter(Q(organization__is_active=True) | Q(organization__isnull=True))
+            .select_related("organization")
         )
         if label:
             queryset = queryset.filter(label__icontains=label)
-        for topology in queryset:
+        for topology in queryset.iterator():
             print_info("Updating topology {0}".format(topology))
             with log_failure("update", topology):
                 topology.update()
@@ -425,12 +430,14 @@ class AbstractTopology(ShareableOrgMixin, TimeStampedEditableModel):
         - save snapshots of topoogies
         - logs failures
         """
-        queryset = cls.objects.filter(published=True).filter(
-            Q(organization__is_active=True) | Q(organization__isnull=True)
+        queryset = (
+            cls.objects.filter(published=True)
+            .filter(Q(organization__is_active=True) | Q(organization__isnull=True))
+            .select_related("organization")
         )
         if label:
             queryset = queryset.filter(label__icontains=label)
-        for topology in queryset:
+        for topology in queryset.iterator():
             print_info("Saving topology {0}".format(topology))
             with log_failure("save_snapshot", topology):
                 topology.save_snapshot()
