@@ -1,6 +1,8 @@
 from collections import OrderedDict
+from copy import copy
 
 import swapper
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.urls import reverse
 from django.utils.translation import gettext_lazy as _
 from rest_framework import serializers
@@ -158,8 +160,14 @@ class BaseNodeLinkSerializer(BaseSerializer):
     properties = serializers.JSONField(initial={})
 
     def validate(self, data):
-        instance = self.instance or self.Meta.model(**data)
-        instance.full_clean()
+        # Validate submitted relations without mutating the stored instance.
+        instance = copy(self.instance) if self.instance else self.Meta.model()
+        for field, value in data.items():
+            setattr(instance, field, value)
+        try:
+            instance.full_clean()
+        except DjangoValidationError as error:
+            raise serializers.ValidationError(serializers.as_serializer_error(error))
         data["organization"] = instance.organization
         return data
 

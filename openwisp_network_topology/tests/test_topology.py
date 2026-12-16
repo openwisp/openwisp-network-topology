@@ -745,3 +745,23 @@ class TestTopology(CreateOrgMixin, CreateGraphObjectsMixin, LoadMixin, TestCase)
                 topology.save(update_fields=["label"])
             topology.refresh_from_db()
             self.assertEqual(topology.label, original_label)
+
+    def test_create_rejects_cached_active_organization(self):
+        topology = self.topology_model.objects.first()
+        organization = topology.organization
+        type(organization).objects.filter(pk=organization.pk).update(is_active=False)
+        new_topology = self.topology_model(label="blocked", organization=organization)
+        with self.assertRaises(ValidationError):
+            new_topology.save()
+        self.assertEqual(
+            self.topology_model.objects.filter(pk=new_topology.pk).count(), 0
+        )
+
+    def test_snapshot_rejects_cached_active_organization(self):
+        topology = self.topology_model.objects.first()
+        organization = topology.organization
+        type(organization).objects.filter(pk=organization.pk).update(is_active=False)
+        count_before = topology.snapshot_set.count()
+        topology.save_snapshot()
+        self.assertEqual(topology.snapshot_set.count(), count_before)
+        self.assertEqual(topology.json(dict=True)["type"], "NetworkGraph")

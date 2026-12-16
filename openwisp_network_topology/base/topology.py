@@ -328,7 +328,12 @@ class AbstractTopology(ShareableOrgMixin, TimeStampedEditableModel):
         """
         Saves the snapshot of topology
         """
-        if is_write_blocked(self):
+        if (
+            is_write_blocked(self)
+            or type(self)
+            .objects.filter(pk=self.pk, organization__is_active=False)
+            .exists()
+        ):
             logger.info(
                 "Skipped snapshot of topology %s: organization disabled", self.pk
             )

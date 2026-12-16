@@ -428,3 +428,13 @@ class TestLink(TestOrganizationMixin, CreateGraphObjectsMixin, TestCase):
             self.assertEqual(link.organization_id, disabled_org.pk)
             self.assertEqual(link.source_id, source.pk)
             self.assertEqual(link.target_id, target.pk)
+
+    def test_create_rejects_cached_active_organization(self):
+        topology = self.topology_model.objects.first()
+        source, target = self._get_nodes()
+        link = topology._create_link(source=source, target=target, cost=1)
+        organization = topology.organization
+        type(organization).objects.filter(pk=organization.pk).update(is_active=False)
+        with self.assertRaises(ValidationError):
+            link.save()
+        self.assertEqual(self.link_model.objects.filter(pk=link.pk).count(), 0)

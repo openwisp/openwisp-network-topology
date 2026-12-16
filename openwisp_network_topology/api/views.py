@@ -53,7 +53,7 @@ class RequireAuthentication(APIView):
             DisabledOrgReadOnly,
         ]
     else:
-        permission_classes = [DisabledOrgReadOnly]
+        permission_classes = [*APIView.permission_classes, DisabledOrgReadOnly]
 
 
 class UnpublishedTopologyFilterMixin:

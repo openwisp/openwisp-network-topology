@@ -262,3 +262,12 @@ class TestNode(CreateGraphObjectsMixin, TestOrganizationMixin, TestCase):
                 node.save()
             node.refresh_from_db()
             self.assertEqual(node.organization_id, disabled_org.pk)
+
+    def test_create_rejects_cached_active_organization(self):
+        topology = self.topology_model.objects.first()
+        node = topology._create_node(addresses=["192.168.0.11"])
+        organization = topology.organization
+        type(organization).objects.filter(pk=organization.pk).update(is_active=False)
+        with self.assertRaises(ValidationError):
+            node.save()
+        self.assertEqual(self.node_model.objects.filter(pk=node.pk).count(), 0)

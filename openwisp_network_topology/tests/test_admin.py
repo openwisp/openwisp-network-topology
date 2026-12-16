@@ -352,6 +352,15 @@ class TestAdmin(CreateGraphObjectsMixin, CreateOrgMixin, LoadMixin, TestCase):
                 html=True,
             )
 
+    def test_add_topology_excludes_disabled_organization_choice(self):
+        disabled_org = self._create_org(name="disabled-choice", is_active=False)
+        active_org = self.topology_model.objects.first().organization
+        response = self.client.get(reverse(f"admin:{self.app_label}_topology_add"))
+        self.assertEqual(response.status_code, 200)
+        choices = response.context["adminform"].form.fields["organization"].queryset
+        self.assertEqual(choices.filter(pk=disabled_org.pk).exists(), False)
+        self.assertEqual(choices.filter(pk=active_org.pk).exists(), True)
+
 
 class TestMultitenantAdmin(
     AdminActionPermTestMixin,

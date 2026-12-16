@@ -1,5 +1,6 @@
 import sys
 
+import swapper
 from django.core.exceptions import ValidationError
 from django.dispatch import Signal
 from django.http import Http404
@@ -126,6 +127,14 @@ def validate_organization_write(instance, *relations):
     """
     objects = [instance] + [getattr(instance, name) for name in relations]
     validate_organization_enabled(*objects)
+    # Ingestion can hold related instances for an entire diff. Query their
+    # organizations again so a cached active flag cannot permit later writes.
+    organization_ids = {
+        obj.organization_id for obj in objects if obj.organization_id is not None
+    }
+    Organization = swapper.load_model("openwisp_users", "Organization")
+    if Organization.objects.filter(pk__in=organization_ids, is_active=False).exists():
+        raise ValidationError(DISABLED_ORGANIZATION_ERROR)
     if instance._state.adding:
         return
     related_fields = ["organization"] + [f"{name}__organization" for name in relations]

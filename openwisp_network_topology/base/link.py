@@ -238,9 +238,13 @@ class AbstractLink(ShareableOrgMixin, TimeStampedEditableModel):
             # Cleanup must bypass write restrictions, but each transition still
             # needs its signal so active peer devices receive the status change.
             timestamp = now()
-            cls.objects.filter(pk=link.pk).update(
+            # Retain the caller's eligibility filter in the write. In device
+            # cleanup, activation may have committed since iteration began.
+            updated = queryset.filter(pk=link.pk, status="up").update(
                 status="down", status_changed=timestamp, modified=timestamp
             )
+            if not updated:
+                continue
             link.status = link._initial_status = "down"
             link.status_changed = link.modified = timestamp
             # A failed broadcast must not suppress peer updates or later cleanup.

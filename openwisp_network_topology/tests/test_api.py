@@ -6,6 +6,7 @@ import swapper
 from django.contrib.auth.models import Permission
 from django.test import TestCase
 from django.urls import reverse
+from rest_framework.permissions import IsAuthenticated
 from rest_framework.test import APIRequestFactory, force_authenticate
 from rest_framework.views import APIView
 
@@ -473,7 +474,7 @@ class TestApi(
             "url": "http://127.0.0.1:9090",
             "published": True,
         }
-        with self.assertNumQueries(12):
+        with self.assertNumQueries(14):
             response = self.client.post(path, data, content_type="application/json")
         self.assertEqual(response.status_code, 201)
         self.assertEqual(response.data["label"], "test-fetch-topology")
@@ -490,7 +491,7 @@ class TestApi(
             "expiration_time": 360,
             "published": True,
         }
-        with self.assertNumQueries(12):
+        with self.assertNumQueries(14):
             response = self.client.post(path, data, content_type="application/json")
         self.assertEqual(response.status_code, 201)
         self.assertEqual(response.data["label"], "test-receive-topology")
@@ -519,7 +520,7 @@ class TestApi(
             "expiration_time": 360,
             "published": True,
         }
-        with self.assertNumQueries(7):
+        with self.assertNumQueries(8):
             response = self.client.post(path, data, content_type="application/json")
         self.assertEqual(response.status_code, 400)
         self.assertIn(
@@ -548,7 +549,7 @@ class TestApi(
             "organization": self._get_org().pk,
             "parser": "netdiff.OlsrParser",
         }
-        with self.assertNumQueries(14):
+        with self.assertNumQueries(16):
             response = self.client.put(path, data, content_type="application/json")
         self.topology.refresh_from_db()
         self.assertEqual(self.topology.label, "ChangeTestNetwork")
@@ -604,7 +605,7 @@ class TestApi(
             "strategy": "fetch",
             "url": "http://127.0.0.1:9090",
         }
-        with self.assertNumQueries(14):
+        with self.assertNumQueries(16):
             response = self.client.put(path, data, content_type="application/json")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data["strategy"], "fetch")
@@ -623,7 +624,7 @@ class TestApi(
             "strategy": "receive",
             "key": 12345,
         }
-        with self.assertNumQueries(14):
+        with self.assertNumQueries(16):
             response = self.client.put(path, data, content_type="application/json")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data["strategy"], "receive")
@@ -635,7 +636,7 @@ class TestApi(
         data = {
             "label": "ChangeTestNetwork",
         }
-        with self.assertNumQueries(13):
+        with self.assertNumQueries(15):
             response = self.client.patch(path, data, content_type="application/json")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data["label"], "ChangeTestNetwork")
@@ -760,7 +761,7 @@ class TestApi(
             "properties": {},
             "user_properties": {},
         }
-        with self.assertNumQueries(13):
+        with self.assertNumQueries(15):
             response = self.client.post(path, data, content_type="application/json")
         self.assertEqual(response.status_code, 201)
         self.assertEqual(response.data["topology"], self.topology.pk)
@@ -781,7 +782,7 @@ class TestApi(
             "organization": org.pk,
         }
         path = reverse("node_list")
-        with self.assertNumQueries(11):
+        with self.assertNumQueries(13):
             response = self.client.post(path, data, content_type="application/json")
         self.assertEqual(response.status_code, 201)
         self.assertEqual(response.data["topology"], topology.pk)
@@ -811,7 +812,7 @@ class TestApi(
             "user_properties": {},
         }
         path = reverse("node_detail", args=(self.node1.pk,))
-        with self.assertNumQueries(14):
+        with self.assertNumQueries(15):
             response = self.client.put(path, data, content_type="application/json")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data["label"], "change-node")
@@ -820,7 +821,7 @@ class TestApi(
     def test_node_patch_api(self):
         path = reverse("node_detail", args=(self.node1.pk,))
         data = {"label": "change-node"}
-        with self.assertNumQueries(13):
+        with self.assertNumQueries(15):
             response = self.client.patch(path, data, content_type="application/json")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data["label"], "change-node")
@@ -887,7 +888,7 @@ class TestApi(
             "properties": {},
             "user_properties": {},
         }
-        with self.assertNumQueries(16):
+        with self.assertNumQueries(18):
             response = self.client.post(path, data, content_type="application/json")
         self.assertEqual(response.status_code, 201)
         self.assertEqual(response.data["topology"], self.topology.pk)
@@ -946,7 +947,7 @@ class TestApi(
             "properties": {},
             "user_properties": {"user": "tester"},
         }
-        with self.assertNumQueries(17):
+        with self.assertNumQueries(19):
             response = self.client.put(path, data, content_type="application/json")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data["cost"], 21.0)
@@ -956,7 +957,7 @@ class TestApi(
     def test_link_patch_api(self):
         path = reverse("link_detail", args=(self.link.pk,))
         data = {"cost": 50.0}
-        with self.assertNumQueries(14):
+        with self.assertNumQueries(16):
             response = self.client.patch(path, data, content_type="application/json")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data["cost"], 50.0)
@@ -1037,3 +1038,17 @@ class TestApi(
         )
         # Creation is blocked, but the helper deletes the existing link.
         self.assertEqual(self.link_model.objects.count(), count_before - 1)
+
+    @patch.object(APIView, "permission_classes", [IsAuthenticated])
+    def test_auth_disabled_keeps_project_permissions(self):
+        with patch.object(app_settings, "TOPOLOGY_API_AUTH_REQUIRED", False):
+            spec = importlib.util.spec_from_file_location(
+                "openwisp_network_topology.api.project_permissions_views",
+                views.__file__,
+            )
+            project_views = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(project_views)
+        request = APIRequestFactory().get("/")
+        response = project_views.NetworkCollectionView.as_view()(request)
+        self.assertEqual(response.status_code, 403)
+        self.assertEqual(response.data["detail"].code, "not_authenticated")

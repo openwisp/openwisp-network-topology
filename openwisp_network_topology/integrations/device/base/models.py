@@ -268,9 +268,9 @@ class AbstractDeviceNode(UUIDModel):
         Marks the links of a deactivated device's nodes as down.
         """
         Link = load_model("topology", "Link")
-        node_ids = cls.objects.filter(device_id=device_id).values_list(
-            "node_id", flat=True
-        )
+        node_ids = cls.objects.filter(
+            device_id=device_id, device___is_deactivated=True
+        ).values_list("node_id", flat=True)
         links = Link.objects.filter(
             models.Q(source_id__in=node_ids) | models.Q(target_id__in=node_ids)
         )
@@ -297,6 +297,23 @@ class AbstractDeviceNode(UUIDModel):
 
     def save(self, *args, **kwargs):
         validate_organization_enabled(self.device, self.node, self.node.topology)
+        # Matchers may retain a device while it is disabled elsewhere. Re-read
+        # eligibility at insertion, without coordinating controller lifecycle locks.
+        device = (
+            type(self.device)
+            .objects.select_related("organization")
+            .get(pk=self.device_id)
+        )
+        node = (
+            self.node.get_queryset(
+                type(self.node).objects.select_related(
+                    "organization", "topology__organization"
+                )
+            )
+            .defer(None)
+            .get(pk=self.node_id)
+        )
+        validate_organization_enabled(device, node, node.topology)
         if not self._state.adding:
             previous = (
                 type(self)
