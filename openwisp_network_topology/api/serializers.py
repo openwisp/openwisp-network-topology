@@ -202,6 +202,24 @@ class NodeSerializer(BaseNodeLinkSerializer):
         # A node can inherit its organization from its topology.
         self.fields["organization"].required = False
 
+    def validate(self, data):
+        topology = data.get("topology")
+        if (
+            not self.partial
+            and "organization" not in data
+            and topology
+            and topology.organization_id is None
+        ):
+            # A shared topology cannot provide an organization to inherit.
+            raise serializers.ValidationError(
+                {
+                    "organization": [
+                        self.fields["organization"].error_messages["required"]
+                    ]
+                }
+            )
+        return super().validate(data)
+
 
 class LinkSerializer(BaseNodeLinkSerializer):
     user_properties = serializers.JSONField(

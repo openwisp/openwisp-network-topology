@@ -946,3 +946,36 @@ class TestApi(
                 self.assertEqual(response.status_code, 400)
                 self.assertIn("topology", response.data)
                 self.assertFalse(Node.objects.filter(label="Unmanaged node").exists())
+
+    def test_node_shared_topology_requires_explicit_organization(self):
+        self.client.force_login(self._get_admin())
+        topology = self._create_topology(organization=None)
+        data = {
+            "topology": topology.pk,
+            "label": "Shared node",
+            "addresses": [],
+            "properties": {},
+            "user_properties": {},
+        }
+        response = self.client.post(
+            reverse("node_list"), data, content_type="application/json"
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("organization", response.data)
+        self.assertFalse(Node.objects.filter(label="Shared node").exists())
+
+        data["organization"] = None
+        response = self.client.post(
+            reverse("node_list"), data, content_type="application/json"
+        )
+        self.assertEqual(response.status_code, 201)
+        self.assertIsNone(response.data["organization"])
+
+        del data["organization"]
+        response = self.client.put(
+            reverse("node_detail", args=(response.data["id"],)),
+            data,
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertIn("organization", response.data)
