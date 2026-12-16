@@ -888,7 +888,7 @@ class TestApi(
             "properties": {},
             "user_properties": {},
         }
-        with self.assertNumQueries(18):
+        with self.assertNumQueries(20):
             response = self.client.post(path, data, content_type="application/json")
         self.assertEqual(response.status_code, 201)
         self.assertEqual(response.data["topology"], self.topology.pk)
@@ -947,7 +947,7 @@ class TestApi(
             "properties": {},
             "user_properties": {"user": "tester"},
         }
-        with self.assertNumQueries(19):
+        with self.assertNumQueries(21):
             response = self.client.put(path, data, content_type="application/json")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data["cost"], 21.0)
@@ -957,7 +957,7 @@ class TestApi(
     def test_link_patch_api(self):
         path = reverse("link_detail", args=(self.link.pk,))
         data = {"cost": 50.0}
-        with self.assertNumQueries(16):
+        with self.assertNumQueries(18):
             response = self.client.patch(path, data, content_type="application/json")
         self.assertEqual(response.status_code, 200)
         self.assertEqual(response.data["cost"], 50.0)

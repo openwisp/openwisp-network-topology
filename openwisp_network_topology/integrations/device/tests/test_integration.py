@@ -336,7 +336,7 @@ class TestControllerIntegration(Base, TransactionTestCase):
         )
         link.full_clean()
         link.save()
-        with self.assertNumQueries(8):
+        with self.assertNumQueries(9):
             link.status = "down"
             link.save()
         device.refresh_from_db()
@@ -360,7 +360,7 @@ class TestControllerIntegration(Base, TransactionTestCase):
         )
         link.full_clean()
         link.save()
-        with self.assertNumQueries(8):
+        with self.assertNumQueries(9):
             link.status = "up"
             link.save()
         device.refresh_from_db()
@@ -777,6 +777,33 @@ class TestControllerIntegration(Base, TransactionTestCase):
         with self.assertRaises(ValidationError):
             relation.save()
         self.assertEqual(DeviceNode.objects.filter(node=node).count(), 0)
+
+    def test_link_write_rejects_cached_active_device(self):
+        topology, device, cert = self._create_test_env(parser="netdiff.OpenvpnParser")
+        bound_node = self._init_test_node(topology, common_name=cert.common_name)
+        bound_node = (
+            Node.get_queryset(Node.objects.all()).defer(None).get(pk=bound_node.pk)
+        )
+        source = self._create_node(topology=topology, addresses=["10.0.0.2"])
+        target = self._create_node(topology=topology, addresses=["10.0.0.3"])
+        self.link_model = Link
+        existing_link = self._create_link(
+            topology=topology, source=source, target=target
+        )
+        Device.objects.get(pk=device.pk).deactivate()
+
+        with self.subTest("create with cached endpoint"):
+            new_link = Link(topology=topology, source=bound_node, target=target, cost=1)
+            with self.assertRaises(ValidationError):
+                new_link.save()
+            self.assertEqual(Link.objects.filter(pk=new_link.pk).count(), 0)
+
+        with self.subTest("replace endpoint with cached node"):
+            existing_link.source = bound_node
+            with self.assertRaises(ValidationError):
+                existing_link.save()
+            existing_link.refresh_from_db()
+            self.assertEqual(existing_link.source_id, source.pk)
 
 
 class TestMonitoringIntegration(Base, TransactionTestCase):

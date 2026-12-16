@@ -285,6 +285,8 @@ class TestLink(TestOrganizationMixin, CreateGraphObjectsMixin, TestCase):
         link = topology._create_link(source=node1, target=node2, cost=1.0, status="up")
         link.full_clean()
         link.save()
+        topology.organization.is_active = False
+        topology.organization.save(update_fields=["is_active"])
         with catch_signal(link_status_changed) as handler:
             self.link_model.mark_organization_links_down(topology.organization_id)
         handler.assert_called_once_with(
@@ -438,3 +440,38 @@ class TestLink(TestOrganizationMixin, CreateGraphObjectsMixin, TestCase):
         with self.assertRaises(ValidationError):
             link.save()
         self.assertEqual(self.link_model.objects.filter(pk=link.pk).count(), 0)
+
+    def test_cleanup_includes_links_after_topology_reassignment(self):
+        topology = self.topology_model.objects.first()
+        source, target = self._get_nodes()
+        link = self._create_link(topology=topology, source=source, target=target)
+        new_org = self._create_org(name="new-owner")
+        topology.organization = new_org
+        topology.full_clean()
+        topology.save()
+        new_org.is_active = False
+        new_org.save(update_fields=["is_active"])
+        handle_disabled_organization(new_org.pk)
+        link.refresh_from_db()
+        self.assertEqual(link.status, "down")
+
+    def test_cleanup_skips_organization_enabled_before_link_write(self):
+        topology = self.topology_model.objects.first()
+        source, target = self._get_nodes()
+        link = self._create_link(topology=topology, source=source, target=target)
+        organization = topology.organization
+        organization.is_active = False
+        organization.save(update_fields=["is_active"])
+
+        def enable_before_write():
+            organization.is_active = True
+            organization.save(update_fields=["is_active"])
+            return link.modified
+
+        with mock.patch(
+            "openwisp_network_topology.base.link.now", side_effect=enable_before_write
+        ), catch_signal(link_status_changed) as handler:
+            handle_disabled_organization(organization.pk)
+        link.refresh_from_db()
+        self.assertEqual(link.status, "up")
+        handler.assert_not_called()

@@ -765,3 +765,21 @@ class TestTopology(CreateOrgMixin, CreateGraphObjectsMixin, LoadMixin, TestCase)
         topology.save_snapshot()
         self.assertEqual(topology.snapshot_set.count(), count_before)
         self.assertEqual(topology.json(dict=True)["type"], "NetworkGraph")
+
+    def test_snapshot_skips_disable_during_serialization(self):
+        topology = self.topology_model.objects.first()
+        organization = topology.organization
+        render_graph = topology.json
+
+        def disable_during_serialization():
+            type(organization).objects.filter(pk=organization.pk).update(
+                is_active=False
+            )
+            return render_graph()
+
+        count_before = topology.snapshot_set.count()
+        with mock.patch.object(
+            topology, "json", side_effect=disable_during_serialization
+        ):
+            topology.save_snapshot()
+        self.assertEqual(topology.snapshot_set.count(), count_before)

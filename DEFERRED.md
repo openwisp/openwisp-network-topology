@@ -18,8 +18,9 @@
 
 ## Serializing topology writes with organization and device lifecycle changes
 
-- Reviews: https://github.com/openwisp/openwisp-network-topology/pull/321#discussion_r4930365598 and https://github.com/openwisp/openwisp-network-topology/pull/321#discussion_r4930365628
+- Reviews: https://github.com/openwisp/openwisp-network-topology/pull/321#discussion_r4930365598, https://github.com/openwisp/openwisp-network-topology/pull/321#discussion_r4930365628, and https://github.com/openwisp/openwisp-network-topology/pull/321#discussion_r4942109000
 - Verified behavior: an ingestion operation or device matcher can retain related objects after another instance disables an organization or deactivates a device. Fresh eligibility reads before insertion reject those stale objects. Device cleanup additionally retains its deactivation filter in the link update, so activation before that update prevents the transition and its notifications.
 - Remaining limitation: an organization disable or device deactivation can commit between an eligibility read and an insertion. Fresh reads narrow this interval but do not serialize the two operations.
+- Snapshot handling checks eligibility again after graph serialization, so disabling an organization during a long graph render prevents the snapshot write. The final check and write are still separate operations.
 - Deferred proposal: eliminating that interval requires a locking contract shared with organization and device lifecycle methods, with consistent lock ordering and supported-database verification. Adding locks only in topology would not establish that contract.
 - Status: keep the fresh-read checks and conditional cleanup update. A strict cross-module serialization guarantee needs a maintainer decision before implementation.

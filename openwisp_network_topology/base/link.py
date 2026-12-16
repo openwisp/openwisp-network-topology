@@ -259,9 +259,19 @@ class AbstractLink(ShareableOrgMixin, TimeStampedEditableModel):
         Marks the links of a disabled organization as down.
         """
         links = cls.objects.filter(
-            Q(organization_id=organization_id)
-            | Q(source__organization_id=organization_id)
-            | Q(target__organization_id=organization_id)
+            Q(organization_id=organization_id, organization__is_active=False)
+            | Q(
+                topology__organization_id=organization_id,
+                topology__organization__is_active=False,
+            )
+            | Q(
+                source__organization_id=organization_id,
+                source__organization__is_active=False,
+            )
+            | Q(
+                target__organization_id=organization_id,
+                target__organization__is_active=False,
+            )
         )
         cls.mark_down(links)
 

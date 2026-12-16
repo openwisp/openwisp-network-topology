@@ -347,6 +347,14 @@ class AbstractTopology(ShareableOrgMixin, TimeStampedEditableModel):
         except Snapshot.DoesNotExist:
             s = Snapshot(**options)
         s.data = self.json()
+        # Rendering a large graph can outlast organization disablement.
+        # Check again before writing; this does not establish a lifecycle lock.
+        if (
+            type(self)
+            .objects.filter(pk=self.pk, organization__is_active=False)
+            .exists()
+        ):
+            return
         s.save()
 
     def link_status_changed(self, link, status):

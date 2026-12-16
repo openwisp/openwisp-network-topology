@@ -135,6 +135,19 @@ def validate_organization_write(instance, *relations):
     Organization = swapper.load_model("openwisp_users", "Organization")
     if Organization.objects.filter(pk__in=organization_ids, is_active=False).exists():
         raise ValidationError(DISABLED_ORGANIZATION_ERROR)
+    # Endpoints can retain device state loaded before cleanup. Batch the
+    # incoming relations through their owning module's queryset hook.
+    related_ids = {}
+    for obj in objects[1:]:
+        if hasattr(obj, "get_queryset") and not obj._state.adding:
+            related_ids.setdefault(type(obj), set()).add(obj.pk)
+    for Model, identifiers in related_ids.items():
+        queryset = (
+            Model.get_queryset(Model.objects.filter(pk__in=identifiers))
+            .defer(None)
+            .select_related("organization")
+        )
+        validate_organization_enabled(*queryset)
     if instance._state.adding:
         return
     related_fields = ["organization"] + [f"{name}__organization" for name in relations]
