@@ -1,4 +1,5 @@
 import json
+import logging
 from datetime import timedelta
 from unittest.mock import patch
 
@@ -846,6 +847,108 @@ class TestParsingError(
         self.assertNotIn("<img", info.message)
         self.assertIn("{notification.target_link}", info.data["message"])
         self.assertIn(change_url, info.message)
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertEqual(stderr.getvalue(), "")
+
+    @capture_any_output()
+    @responses.activate
+    def test_brace_labels_in_notifications(self, stdout, stderr):
+        state = {"response": (404, {"Content-Type": "application/json"}, "not found")}
+        self._mock_http(self.topology.url, state)
+        change_url = reverse(
+            "admin:{0}_topology_change".format(self.topology._meta.app_label),
+            args=[self.topology.pk],
+        )
+        for label in ("site {", "site {oops}"):
+            with self.subTest(label=label):
+                Notification.objects.all().delete()
+                self.topology_model.objects.filter(pk=self.topology.pk).update(
+                    label=label, parsing_error=""
+                )
+                state["response"] = (
+                    404,
+                    {"Content-Type": "application/json"},
+                    "not found",
+                )
+                t = self.topology_model.objects.get(pk=self.topology.pk)
+                with self.captureOnCommitCallbacks(execute=True):
+                    with self.assertRaises(NetdiffException):
+                        t.update()
+                error_notifications = list(self._notifications(level="error"))
+                self.assertEqual(len(error_notifications), 2)
+                for notification in error_notifications:
+                    self.assertIn(label, notification.message)
+                    self.assertIn(change_url, notification.message)
+                self.assertEqual(
+                    Notification.objects.filter(
+                        pk__in=[n.pk for n in error_notifications]
+                    ).count(),
+                    2,
+                )
+                state["response"] = (
+                    200,
+                    {"Content-Type": "application/json"},
+                    self.valid_netjson,
+                )
+                t = self.topology_model.objects.get(pk=self.topology.pk)
+                with self.captureOnCommitCallbacks(execute=True):
+                    t.update()
+                info_notifications = list(self._notifications(level="info"))
+                self.assertEqual(len(info_notifications), 2)
+                for notification in info_notifications:
+                    self.assertIn(label, notification.message)
+                    self.assertIn(change_url, notification.message)
+                self.assertEqual(
+                    Notification.objects.filter(
+                        pk__in=[n.pk for n in info_notifications]
+                    ).count(),
+                    2,
+                )
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertEqual(stderr.getvalue(), "")
+
+    @capture_any_output()
+    @responses.activate
+    def test_notification_delivery_failure_is_contained(self, stdout, stderr):
+        state = {"response": (404, {"Content-Type": "application/json"}, "not found")}
+        self._mock_http(self.topology.url, state)
+        t = self.topology_model.objects.get(pk=self.topology.pk)
+        self.addCleanup(logging.disable, logging.root.manager.disable)
+        logging.disable(logging.NOTSET)
+        with self.assertLogs(
+            "openwisp_network_topology.base.topology", level="ERROR"
+        ) as logs:
+            with patch(
+                "openwisp_network_topology.base.topology.notify.send",
+                side_effect=ConnectionError("SMTP unavailable"),
+            ):
+                with self.captureOnCommitCallbacks(execute=True):
+                    with self.assertRaisesMessage(
+                        NetdiffException, "Expecting HTTP 200 ok, got 404"
+                    ):
+                        t.update()
+                t.refresh_from_db()
+                self.assertEqual(t.parsing_error, "Expecting HTTP 200 ok, got 404")
+                self.assertEqual(len(logs.output), 1)
+                self.assertIn(
+                    "Failed to send parsing error notification", logs.output[0]
+                )
+                self.assertEqual(self._notifications().count(), 0)
+                state["response"] = (
+                    200,
+                    {"Content-Type": "application/json"},
+                    self.valid_netjson,
+                )
+                t = self.topology_model.objects.get(pk=self.topology.pk)
+                with self.captureOnCommitCallbacks(execute=True):
+                    t.update()
+                t.refresh_from_db()
+                self.assertEqual(t.parsing_error, "")
+                self.assertEqual(len(logs.output), 2)
+                self.assertIn(
+                    "Failed to send parsing error notification", logs.output[1]
+                )
+                self.assertEqual(self._notifications().count(), 0)
         self.assertEqual(stdout.getvalue(), "")
         self.assertEqual(stderr.getvalue(), "")
 

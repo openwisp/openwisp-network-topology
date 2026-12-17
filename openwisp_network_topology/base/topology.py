@@ -1,4 +1,5 @@
 import json
+import logging
 import re
 from collections import OrderedDict
 from datetime import datetime, timedelta
@@ -27,6 +28,8 @@ from ..settings import PARSERS, TIMEOUT
 from ..signals import update_topology
 from ..tasks import handle_update_topology
 from ..utils import print_info
+
+logger = logging.getLogger(__name__)
 
 STRATEGIES = (("fetch", _("FETCH")), ("receive", _("RECEIVE")))
 
@@ -123,31 +126,40 @@ class AbstractTopology(ShareableOrgMixin, TimeStampedEditableModel):
     def _notify(self, level, verb, message, description=""):
         verb = str(verb)
         message = str(message)
-        transaction.on_commit(
-            lambda: notify.send(
-                sender=self,
-                target=self,
-                action_object=self,
-                type="generic_message",
-                verb=verb,
-                message=message,
-                description=description,
-                level=level,
-            )
-        )
 
-    def _escape_markdown(self, value):
+        def _send():
+            try:
+                notify.send(
+                    sender=self,
+                    target=self,
+                    action_object=self,
+                    type="generic_message",
+                    verb=verb,
+                    message=message,
+                    description=description,
+                    level=level,
+                )
+            except Exception:
+                logger.exception(
+                    "Failed to send parsing error notification for topology %s",
+                    self.pk,
+                )
+
+        transaction.on_commit(_send)
+
+    def _escape_notification_text(self, value):
         escaped = escape(str(value), quote=False)
-        return re.sub(r"([\\`*_{}\[\]()#+\-.!])", r"\\\1", escaped)
+        escaped = re.sub(r"([\\`*_{}\[\]()#+\-.!])", r"\\\1", escaped)
+        return escaped.replace("{", "{{").replace("}", "}}")
 
     def _format_error_description(self, error_msg):
-        description = self._escape_markdown(
+        return self._escape_notification_text(
             _("The topology URL could not be parsed: %(error)s") % {"error": error_msg}
         )
-        return description.replace("{", "{{").replace("}", "}}")
 
     def _format_target_link(self):
-        return "[{0}]({{notification.target_link}})".format(self._escape_markdown(self))
+        label = self._escape_notification_text(self)
+        return f"[{label}]({{notification.target_link}})"
 
     def _record_parsing_error(self, error, fetched_config=None):
         if self._state.adding or not self.pk:
