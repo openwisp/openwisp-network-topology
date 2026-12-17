@@ -779,6 +779,42 @@ class TestParsingError(
 
     @capture_any_output()
     @responses.activate
+    def test_parsing_error_description_neutralizes_html_and_markdown(
+        self, stdout, stderr
+    ):
+        error = (
+            "can't parse <img src=x onerror=alert(1)> "
+            "[x](javascript:alert(1)) `code` a|b~c\nsecond line"
+        )
+        self._mock_http(
+            self.topology.url,
+            {"response": requests.exceptions.ConnectionError(error)},
+        )
+        t = self.topology_model.objects.get(pk=self.topology.pk)
+        with self.captureOnCommitCallbacks(execute=True):
+            with self.assertRaises(NetdiffException):
+                t.update()
+        t.refresh_from_db()
+        self.assertEqual(t.parsing_error, error)
+        notification = self._notifications(level="error").first()
+        self.assertIsNotNone(notification)
+        rendered = notification.rendered_description
+        self.assertNotIn("<img", rendered)
+        self.assertNotIn('<a href="javascript:', rendered)
+        self.assertIn("can't parse", rendered)
+        self.assertIn("onerror=alert(1)", rendered)
+        self.assertIn("[x](javascript:alert(1))", rendered)
+        self.assertIn("`code`", rendered)
+        self.assertIn("a|b~c", rendered)
+        self.assertNotIn("&#x27;", rendered)
+        self.assertNotIn(r"\|", rendered)
+        self.assertNotIn(r"\~", rendered)
+        self.assertIn("second line", rendered)
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertEqual(stderr.getvalue(), "")
+
+    @capture_any_output()
+    @responses.activate
     def test_receive_and_explicit_data_do_not_track_errors(self, stdout, stderr):
         invalid = '{"type": "NetworkGraph"}'
 
@@ -853,6 +889,21 @@ class TestParsingError(
             t.refresh_from_db()
             self.assertEqual(t.parsing_error, error)
 
+        with self.subTest("unchanged parser save ignores in-memory url change"):
+            t = set_error()
+            t.url = "http://127.0.0.1:9091"
+            t.save(update_fields=["parser"])
+            t.refresh_from_db()
+            self.assertEqual(t.parsing_error, error)
+
+        with self.subTest("label-only save ignores in-memory strategy change"):
+            t = set_error()
+            t.label = "renamed with receive"
+            t.strategy = "receive"
+            t.save(update_fields=["label"])
+            t.refresh_from_db()
+            self.assertEqual(t.parsing_error, error)
+
         with self.subTest("url update_fields preserves error when unchanged"):
             t = set_error()
             t.save(update_fields=["url"])
@@ -919,6 +970,169 @@ class TestParsingError(
         )
         self.assertEqual(stdout.getvalue(), "")
         self.assertEqual(stderr.getvalue(), "")
+
+    @capture_any_output()
+    @responses.activate
+    def test_overlapping_parsing_error_transitions(self, stdout, stderr):
+        error = "Expecting HTTP 200 ok, got 404"
+        failure = (404, {"Content-Type": "application/json"}, "not found")
+        changed_netjson = json.dumps(
+            {
+                "type": "NetworkGraph",
+                "protocol": "OLSR",
+                "version": "0.9",
+                "metric": "ETX",
+                "nodes": [],
+                "links": [],
+            }
+        )
+        state = {"response": failure}
+        self._mock_http(self.topology.url, state)
+
+        def reset():
+            Notification.objects.all().delete()
+            self.topology_model.objects.filter(pk=self.topology.pk).update(
+                parsing_error="",
+                protocol="OLSR",
+                version="0.8",
+                metric="ETX",
+                url=self.topology.url,
+            )
+
+        with self.subTest("two stale healthy instances notify only once"):
+            reset()
+            first = self.topology_model.objects.get(pk=self.topology.pk)
+            second = self.topology_model.objects.get(pk=self.topology.pk)
+            state["response"] = failure
+            with self.captureOnCommitCallbacks(execute=True):
+                with self.assertRaisesMessage(NetdiffException, error):
+                    first.update()
+                with self.assertRaisesMessage(NetdiffException, error):
+                    second.update()
+            self.assertEqual(first.parsing_error, error)
+            self.assertEqual(second.parsing_error, error)
+            self.assertEqual(self._notifications(level="error").count(), 2)
+
+        with self.subTest("stale healthy instance recovers unchanged metadata"):
+            reset()
+            stale = self.topology_model.objects.get(pk=self.topology.pk)
+            failing = self.topology_model.objects.get(pk=self.topology.pk)
+            state["response"] = failure
+            with self.captureOnCommitCallbacks(execute=True):
+                with self.assertRaisesMessage(NetdiffException, error):
+                    failing.update()
+            self.assertEqual(self._notifications(level="error").count(), 2)
+            self.assertEqual(stale.parsing_error, "")
+            state["response"] = (
+                200,
+                {"Content-Type": "application/json"},
+                self.valid_netjson,
+            )
+            with self.captureOnCommitCallbacks(execute=True):
+                stale.update()
+            self.assertEqual(stale.parsing_error, "")
+            t = self.topology_model.objects.get(pk=self.topology.pk)
+            self.assertEqual(t.parsing_error, "")
+            self.assertEqual(self._notifications(level="error").count(), 2)
+            self.assertEqual(self._notifications(level="info").count(), 2)
+
+        with self.subTest("stale healthy instance recovers changed metadata"):
+            reset()
+            stale = self.topology_model.objects.get(pk=self.topology.pk)
+            failing = self.topology_model.objects.get(pk=self.topology.pk)
+            state["response"] = failure
+            with self.captureOnCommitCallbacks(execute=True):
+                with self.assertRaisesMessage(NetdiffException, error):
+                    failing.update()
+            self.assertEqual(self._notifications(level="error").count(), 2)
+            self.assertEqual(stale.parsing_error, "")
+            state["response"] = (
+                200,
+                {"Content-Type": "application/json"},
+                changed_netjson,
+            )
+            with self.captureOnCommitCallbacks(execute=True):
+                stale.update()
+            self.assertEqual(stale.parsing_error, "")
+            t = self.topology_model.objects.get(pk=self.topology.pk)
+            self.assertEqual(t.parsing_error, "")
+            self.assertEqual(t.version, "0.9")
+            self.assertEqual(self._notifications(level="error").count(), 2)
+            self.assertEqual(self._notifications(level="info").count(), 2)
+
+        with self.subTest("stale failure after url change is ignored"):
+            reset()
+            stale = self.topology_model.objects.get(pk=self.topology.pk)
+            self.topology_model.objects.filter(pk=self.topology.pk).update(
+                url="http://127.0.0.1:9091"
+            )
+            state["response"] = failure
+            with self.captureOnCommitCallbacks(execute=True):
+                with self.assertRaisesMessage(NetdiffException, error):
+                    stale.update()
+            t = self.topology_model.objects.get(pk=self.topology.pk)
+            self.assertEqual(t.parsing_error, "")
+            self.assertEqual(self._notifications().count(), 0)
+
+        with self.subTest("stale success after url change preserves error"):
+            reset()
+            stale = self.topology_model.objects.get(pk=self.topology.pk)
+            self.topology_model.objects.filter(pk=self.topology.pk).update(
+                url="http://127.0.0.1:9091", parsing_error=error
+            )
+            state["response"] = (
+                200,
+                {"Content-Type": "application/json"},
+                self.valid_netjson,
+            )
+            with self.captureOnCommitCallbacks(execute=True):
+                stale.update()
+            t = self.topology_model.objects.get(pk=self.topology.pk)
+            self.assertEqual(t.parsing_error, error)
+            self.assertEqual(self._notifications().count(), 0)
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertEqual(stderr.getvalue(), "")
+
+    def test_stale_full_save_preserves_concurrent_parsing_error_state(self):
+        error = "Expecting HTTP 200 ok, got 404"
+
+        def reset(parsing_error=""):
+            self.topology_model.objects.filter(pk=self.topology.pk).update(
+                url=self.topology.url, parsing_error=parsing_error
+            )
+
+        with self.subTest("stale healthy full save preserves concurrent error"):
+            reset()
+            stale = self.topology_model.objects.get(pk=self.topology.pk)
+            self.topology_model.objects.filter(pk=self.topology.pk).update(
+                parsing_error=error
+            )
+            stale.label = "stale label"
+            stale.save()
+            stale.refresh_from_db()
+            self.assertEqual(stale.parsing_error, error)
+
+        with self.subTest("stale failing full save preserves concurrent recovery"):
+            reset(parsing_error=error)
+            stale = self.topology_model.objects.get(pk=self.topology.pk)
+            self.topology_model.objects.filter(pk=self.topology.pk).update(
+                parsing_error=""
+            )
+            stale.label = "recovered elsewhere"
+            stale.save()
+            stale.refresh_from_db()
+            self.assertEqual(stale.parsing_error, "")
+
+        with self.subTest("stale healthy full save clears error on url change"):
+            reset()
+            stale = self.topology_model.objects.get(pk=self.topology.pk)
+            self.topology_model.objects.filter(pk=self.topology.pk).update(
+                parsing_error=error
+            )
+            stale.url = "http://127.0.0.1:9091"
+            stale.save()
+            stale.refresh_from_db()
+            self.assertEqual(stale.parsing_error, "")
 
     @capture_any_output()
     @responses.activate

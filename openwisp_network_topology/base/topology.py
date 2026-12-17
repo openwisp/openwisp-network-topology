@@ -1,6 +1,8 @@
 import json
+import re
 from collections import OrderedDict
 from datetime import datetime, timedelta
+from html import escape
 
 import swapper
 from django.core.exceptions import ValidationError
@@ -134,23 +136,32 @@ class AbstractTopology(ShareableOrgMixin, TimeStampedEditableModel):
             )
         )
 
-    def _record_parsing_error(self, error):
+    def _format_error_description(self, error_msg):
+        description = escape(
+            str(
+                _("The topology URL could not be parsed: %(error)s")
+                % {"error": error_msg}
+            ),
+            quote=False,
+        )
+        description = re.sub(r"([\\`*_{}\[\]()#+\-.!])", r"\\\1", description)
+        return description.replace("{", "{{").replace("}", "}}")
+
+    def _record_parsing_error(self, error, fetched_config=None):
         if self._state.adding or not self.pk:
             return
         error_msg = str(error) or error.__class__.__name__
-        was_failing = bool(self.parsing_error)
-        if self.parsing_error != error_msg:
+        model = type(self)
+        config_filter = fetched_config or {
+            "url": self.url,
+            "parser": self.parser,
+            "strategy": self.strategy,
+        }
+        updated = model.objects.filter(
+            pk=self.pk, parsing_error="", **config_filter
+        ).update(parsing_error=error_msg, modified=now())
+        if updated:
             self.parsing_error = error_msg
-            self.save(update_fields=["parsing_error", "modified"])
-        if not was_failing:
-            description = (
-                str(
-                    _("The topology URL could not be parsed: %(error)s")
-                    % {"error": error_msg}
-                )
-                .replace("{", "{{")
-                .replace("}", "}}")
-            )
             self._notify(
                 "error",
                 _("encountered a parsing error"),
@@ -158,38 +169,62 @@ class AbstractTopology(ShareableOrgMixin, TimeStampedEditableModel):
                     "Unable to fetch or parse topology data for "
                     "[{notification.target}]({notification.target_link})."
                 ),
-                description,
+                self._format_error_description(error_msg),
             )
+            return
+        if (
+            model.objects.filter(pk=self.pk, **config_filter)
+            .exclude(parsing_error__in=["", error_msg])
+            .update(parsing_error=error_msg, modified=now())
+        ):
+            self.parsing_error = error_msg
+        elif (
+            self.parsing_error != error_msg
+            and model.objects.filter(
+                pk=self.pk, parsing_error=error_msg, **config_filter
+            ).exists()
+        ):
+            self.parsing_error = error_msg
 
     def get_topology_data(self, data=None):
         """
         gets latest topology data
         """
         track_error = self.strategy == "fetch" and data is None
+        fetched_config = {
+            "url": self.url,
+            "parser": self.parser,
+            "strategy": self.strategy,
+        }
         try:
             # if data is ``None`` it will be fetched from ``self.url``
             latest = self.parser_class(data=data, url=self.url, timeout=TIMEOUT)
         except NetdiffException as e:
             if track_error:
-                self._record_parsing_error(e)
+                self._record_parsing_error(e, fetched_config=fetched_config)
             raise
         # update topology attributes if needed
-        changed = False
+        changed_fields = []
         for attr in ["protocol", "version", "metric"]:
             latest_attr = getattr(latest, attr)
             if getattr(self, attr) != latest_attr:
                 setattr(self, attr, latest_attr)
-                changed = True
-        recovered = bool(
-            track_error and not self._state.adding and self.pk and self.parsing_error
-        )
+                changed_fields.append(attr)
+        if changed_fields:
+            if self._state.adding:
+                self.save()
+            else:
+                self.save(update_fields=changed_fields + ["modified"])
+        recovered = False
+        if track_error and not self._state.adding and self.pk:
+            recovered = bool(
+                type(self)
+                .objects.filter(pk=self.pk, **fetched_config)
+                .exclude(parsing_error="")
+                .update(parsing_error="", modified=now())
+            )
         if recovered:
             self.parsing_error = ""
-        if changed:
-            self.save()
-        elif recovered:
-            self.save(update_fields=["parsing_error", "modified"])
-        if recovered:
             self._notify(
                 "info",
                 _("resolved a parsing error"),
@@ -202,31 +237,34 @@ class AbstractTopology(ShareableOrgMixin, TimeStampedEditableModel):
         return latest
 
     def save(self, *args, **kwargs):
-        if self.parsing_error:
-            update_fields = kwargs.get("update_fields")
-            clear = self.strategy != "fetch"
-            if (
-                not clear
-                and not self._state.adding
-                and (
-                    update_fields is None
-                    or "url" in update_fields
-                    or "parser" in update_fields
-                )
-            ):
-                current = (
-                    type(self)
-                    .objects.filter(pk=self.pk)
-                    .values("url", "parser")
-                    .first()
-                )
-                clear = current is not None and (
-                    current["url"] != self.url or current["parser"] != self.parser
-                )
-            if clear:
+        if self._state.adding or kwargs.get("force_insert"):
+            if self.strategy != "fetch":
                 self.parsing_error = ""
-                if update_fields is not None:
-                    kwargs["update_fields"] = set(update_fields) | {"parsing_error"}
+            return super().save(*args, **kwargs)
+        update_fields = kwargs.get("update_fields")
+        written = {"url", "parser", "strategy"}
+        if update_fields is not None:
+            written &= set(update_fields)
+        if written:
+            current = type(self).objects.filter(pk=self.pk).values(*written).first()
+        else:
+            current = None
+        config_changed = current is not None and any(
+            current[field] != getattr(self, field) for field in written
+        )
+        if update_fields is None and current is not None:
+            fields = [
+                field.name
+                for field in self._meta.concrete_fields
+                if not field.primary_key and field.name != "parsing_error"
+            ]
+            if config_changed:
+                self.parsing_error = ""
+                fields.append("parsing_error")
+            kwargs["update_fields"] = fields
+        elif config_changed:
+            self.parsing_error = ""
+            kwargs["update_fields"] = set(update_fields) | {"parsing_error"}
         super().save(*args, **kwargs)
 
     def diff(self, data=None):

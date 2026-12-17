@@ -285,7 +285,7 @@ class TestAdmin(CreateGraphObjectsMixin, CreateOrgMixin, LoadMixin, TestCase):
         with self.subTest("field shown when parsing error is set"):
             error = "Expecting HTTP 200 ok, got 404"
             topology.parsing_error = error
-            topology.save()
+            topology.save(update_fields=["parsing_error"])
             response = self.client.get(change_path)
             self.assertEqual(response.status_code, 200)
             self.assertContains(response, "field-parsing_error")
