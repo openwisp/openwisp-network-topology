@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 
 import swapper
 from django.core.exceptions import ValidationError
-from django.db import models
+from django.db import models, transaction
 from django.db.models.signals import post_save
 from django.dispatch import receiver
 from django.urls import reverse
@@ -13,6 +13,8 @@ from django.utils.module_loading import import_string
 from django.utils.timezone import now
 from django.utils.translation import gettext_lazy as _
 from netdiff import NetJsonParser, diff
+from netdiff.exceptions import NetdiffException
+from openwisp_notifications.signals import notify
 from rest_framework.utils.encoders import JSONEncoder
 
 from openwisp_users.mixins import ShareableOrgMixin
@@ -75,6 +77,7 @@ class AbstractTopology(ShareableOrgMixin, TimeStampedEditableModel):
     version = models.CharField(_("version"), max_length=24, blank=True)
     revision = models.CharField(_("revision"), max_length=64, blank=True)
     metric = models.CharField(_("metric"), max_length=24, blank=True)
+    parsing_error = models.TextField(_("parsing error"), blank=True)
 
     status = {"added": "up", "removed": "down", "changed": "up"}
     action = {"added": "add", "changed": "change", "removed": "remove"}
@@ -115,12 +118,61 @@ class AbstractTopology(ShareableOrgMixin, TimeStampedEditableModel):
     def snapshot_model(self):
         return self.snapshot_set.model
 
+    def _notify(self, level, verb, message, description=""):
+        verb = str(verb)
+        message = str(message)
+        transaction.on_commit(
+            lambda: notify.send(
+                sender=self,
+                target=self,
+                action_object=self,
+                type="generic_message",
+                verb=verb,
+                message=message,
+                description=description,
+                level=level,
+            )
+        )
+
+    def _record_parsing_error(self, error):
+        if self._state.adding or not self.pk:
+            return
+        error_msg = str(error) or error.__class__.__name__
+        was_failing = bool(self.parsing_error)
+        if self.parsing_error != error_msg:
+            self.parsing_error = error_msg
+            self.save(update_fields=["parsing_error", "modified"])
+        if not was_failing:
+            description = (
+                str(
+                    _("The topology URL could not be parsed: %(error)s")
+                    % {"error": error_msg}
+                )
+                .replace("{", "{{")
+                .replace("}", "}}")
+            )
+            self._notify(
+                "error",
+                _("encountered a parsing error"),
+                _(
+                    "Unable to fetch or parse topology data for "
+                    "[{notification.target}]({notification.target_link})."
+                ),
+                description,
+            )
+
     def get_topology_data(self, data=None):
         """
         gets latest topology data
         """
-        # if data is ``None`` it will be fetched from ``self.url``
-        latest = self.parser_class(data=data, url=self.url, timeout=TIMEOUT)
+        track_error = self.strategy == "fetch" and data is None
+        try:
+            # if data is ``None`` it will be fetched from ``self.url``
+            latest = self.parser_class(data=data, url=self.url, timeout=TIMEOUT)
+        except NetdiffException as e:
+            if track_error:
+                self._record_parsing_error(e)
+            raise
         # update topology attributes if needed
         changed = False
         for attr in ["protocol", "version", "metric"]:
@@ -128,9 +180,54 @@ class AbstractTopology(ShareableOrgMixin, TimeStampedEditableModel):
             if getattr(self, attr) != latest_attr:
                 setattr(self, attr, latest_attr)
                 changed = True
+        recovered = bool(
+            track_error and not self._state.adding and self.pk and self.parsing_error
+        )
+        if recovered:
+            self.parsing_error = ""
         if changed:
             self.save()
+        elif recovered:
+            self.save(update_fields=["parsing_error", "modified"])
+        if recovered:
+            self._notify(
+                "info",
+                _("resolved a parsing error"),
+                _(
+                    "Topology data for [{notification.target}]"
+                    "({notification.target_link}) is available again."
+                ),
+                str(_("The previous topology parsing error has been resolved.")),
+            )
         return latest
+
+    def save(self, *args, **kwargs):
+        if self.parsing_error:
+            update_fields = kwargs.get("update_fields")
+            clear = self.strategy != "fetch"
+            if (
+                not clear
+                and not self._state.adding
+                and (
+                    update_fields is None
+                    or "url" in update_fields
+                    or "parser" in update_fields
+                )
+            ):
+                current = (
+                    type(self)
+                    .objects.filter(pk=self.pk)
+                    .values("url", "parser")
+                    .first()
+                )
+                clear = current is not None and (
+                    current["url"] != self.url or current["parser"] != self.parser
+                )
+            if clear:
+                self.parsing_error = ""
+                if update_fields is not None:
+                    kwargs["update_fields"] = set(update_fields) | {"parsing_error"}
+        super().save(*args, **kwargs)
 
     def diff(self, data=None):
         """shortcut to netdiff.diff"""
@@ -382,7 +479,10 @@ class AbstractTopology(ShareableOrgMixin, TimeStampedEditableModel):
         for topology in queryset:
             print_info("Updating topology {0}".format(topology))
             with log_failure("update", topology):
-                topology.update()
+                try:
+                    topology.update()
+                except NetdiffException:
+                    pass
         cls().link_model.delete_expired_links()
         cls().node_model.delete_expired_nodes()
 

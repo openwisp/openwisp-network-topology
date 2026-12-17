@@ -3,6 +3,7 @@ import sys
 from contextlib import contextmanager
 from datetime import timedelta
 from io import StringIO
+from unittest.mock import patch
 
 import responses
 import swapper
@@ -129,6 +130,23 @@ class TestUtils(CreateGraphObjectsMixin, CreateOrgMixin, LoadMixin, TestCase):
         self.assertEqual(self.node_model.objects.count(), 1)
         self.assertEqual(self.link_model.objects.count(), 0)
         self.assertIn("Failed to", output.getvalue())
+
+    @responses.activate
+    def test_update_all_netdiff_failure_quiet(self):
+        t = self.topology_model.objects.first()
+        t.parser = "netdiff.NetJsonParser"
+        t.save()
+        responses.add(responses.GET, t.url, status=404)
+        output = StringIO()
+        with patch(
+            "openwisp_network_topology.contextmanagers.logger.exception"
+        ) as mocked_logger:
+            with redirect_stdout(output):
+                self.topology_model.update_all()
+        self.assertNotIn("Failed to", output.getvalue())
+        mocked_logger.assert_not_called()
+        t.refresh_from_db()
+        self.assertEqual(t.parsing_error, "Expecting HTTP 200 ok, got 404")
 
     @responses.activate
     def test_update_all_method_unpublished(self):
