@@ -136,16 +136,18 @@ class AbstractTopology(ShareableOrgMixin, TimeStampedEditableModel):
             )
         )
 
+    def _escape_markdown(self, value):
+        escaped = escape(str(value), quote=False)
+        return re.sub(r"([\\`*_{}\[\]()#+\-.!])", r"\\\1", escaped)
+
     def _format_error_description(self, error_msg):
-        description = escape(
-            str(
-                _("The topology URL could not be parsed: %(error)s")
-                % {"error": error_msg}
-            ),
-            quote=False,
+        description = self._escape_markdown(
+            _("The topology URL could not be parsed: %(error)s") % {"error": error_msg}
         )
-        description = re.sub(r"([\\`*_{}\[\]()#+\-.!])", r"\\\1", description)
         return description.replace("{", "{{").replace("}", "}}")
+
+    def _format_target_link(self):
+        return "[{0}]({{notification.target_link}})".format(self._escape_markdown(self))
 
     def _record_parsing_error(self, error, fetched_config=None):
         if self._state.adding or not self.pk:
@@ -165,9 +167,9 @@ class AbstractTopology(ShareableOrgMixin, TimeStampedEditableModel):
             self._notify(
                 "error",
                 _("encountered a parsing error"),
-                _(
-                    "Unable to fetch or parse topology data for "
-                    "[{notification.target}]({notification.target_link})."
+                str(
+                    _("Unable to fetch or parse topology data for %(link)s.")
+                    % {"link": self._format_target_link()}
                 ),
                 self._format_error_description(error_msg),
             )
@@ -228,20 +230,30 @@ class AbstractTopology(ShareableOrgMixin, TimeStampedEditableModel):
             self._notify(
                 "info",
                 _("resolved a parsing error"),
-                _(
-                    "Topology data for [{notification.target}]"
-                    "({notification.target_link}) is available again."
+                str(
+                    _("Topology data for %(link)s is available again.")
+                    % {"link": self._format_target_link()}
                 ),
                 str(_("The previous topology parsing error has been resolved.")),
             )
         return latest
 
-    def save(self, *args, **kwargs):
-        if self._state.adding or kwargs.get("force_insert"):
+    def save(
+        self,
+        force_insert=False,
+        force_update=False,
+        using=None,
+        update_fields=None,
+    ):
+        if self._state.adding or force_insert:
             if self.strategy != "fetch":
                 self.parsing_error = ""
-            return super().save(*args, **kwargs)
-        update_fields = kwargs.get("update_fields")
+            return super().save(
+                force_insert=force_insert,
+                force_update=force_update,
+                using=using,
+                update_fields=update_fields,
+            )
         written = {"url", "parser", "strategy"}
         if update_fields is not None:
             written &= set(update_fields)
@@ -261,11 +273,16 @@ class AbstractTopology(ShareableOrgMixin, TimeStampedEditableModel):
             if config_changed:
                 self.parsing_error = ""
                 fields.append("parsing_error")
-            kwargs["update_fields"] = fields
+            update_fields = fields
         elif config_changed:
             self.parsing_error = ""
-            kwargs["update_fields"] = set(update_fields) | {"parsing_error"}
-        super().save(*args, **kwargs)
+            update_fields = set(update_fields) | {"parsing_error"}
+        super().save(
+            force_insert=force_insert,
+            force_update=force_update,
+            using=using,
+            update_fields=update_fields,
+        )
 
     def diff(self, data=None):
         """shortcut to netdiff.diff"""

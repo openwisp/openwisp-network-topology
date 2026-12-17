@@ -815,6 +815,42 @@ class TestParsingError(
 
     @capture_any_output()
     @responses.activate
+    def test_label_html_escaped_in_notifications(self, stdout, stderr):
+        label = "<img src=x onerror=alert(1)>"
+        self.topology_model.objects.filter(pk=self.topology.pk).update(label=label)
+        state = {"response": (404, {"Content-Type": "application/json"}, "not found")}
+        self._mock_http(self.topology.url, state)
+        t = self.topology_model.objects.get(pk=self.topology.pk)
+        with self.captureOnCommitCallbacks(execute=True):
+            with self.assertRaises(NetdiffException):
+                t.update()
+        error = self._notifications(level="error").first()
+        self.assertIsNotNone(error)
+        self.assertNotIn("<img", error.message)
+        self.assertIn("{notification.target_link}", error.data["message"])
+        change_url = reverse(
+            "admin:{0}_topology_change".format(self.topology._meta.app_label),
+            args=[self.topology.pk],
+        )
+        self.assertIn(change_url, error.message)
+        state["response"] = (
+            200,
+            {"Content-Type": "application/json"},
+            self.valid_netjson,
+        )
+        t = self.topology_model.objects.get(pk=self.topology.pk)
+        with self.captureOnCommitCallbacks(execute=True):
+            t.update()
+        info = self._notifications(level="info").first()
+        self.assertIsNotNone(info)
+        self.assertNotIn("<img", info.message)
+        self.assertIn("{notification.target_link}", info.data["message"])
+        self.assertIn(change_url, info.message)
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertEqual(stderr.getvalue(), "")
+
+    @capture_any_output()
+    @responses.activate
     def test_receive_and_explicit_data_do_not_track_errors(self, stdout, stderr):
         invalid = '{"type": "NetworkGraph"}'
 
@@ -902,6 +938,14 @@ class TestParsingError(
             t.strategy = "receive"
             t.save(update_fields=["label"])
             t.refresh_from_db()
+            self.assertEqual(t.parsing_error, error)
+
+        with self.subTest("positional update_fields preserves error"):
+            t = set_error()
+            t.label = "positional label"
+            t.save(False, False, None, ["label"])
+            t.refresh_from_db()
+            self.assertEqual(t.label, "positional label")
             self.assertEqual(t.parsing_error, error)
 
         with self.subTest("url update_fields preserves error when unchanged"):
