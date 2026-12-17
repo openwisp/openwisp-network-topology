@@ -3,12 +3,15 @@ import sys
 from contextlib import contextmanager
 from datetime import timedelta
 from io import StringIO
+from unittest.mock import patch
 
 import responses
 import swapper
 from django.core.management import call_command
 from django.test import TestCase
 from django.utils.timezone import now
+
+from openwisp_utils.tests import capture_any_output
 
 from .. import settings as app_settings
 from .utils import CreateGraphObjectsMixin, CreateOrgMixin, LoadMixin
@@ -129,6 +132,25 @@ class TestUtils(CreateGraphObjectsMixin, CreateOrgMixin, LoadMixin, TestCase):
         self.assertEqual(self.node_model.objects.count(), 1)
         self.assertEqual(self.link_model.objects.count(), 0)
         self.assertIn("Failed to", output.getvalue())
+
+    @capture_any_output()
+    @responses.activate
+    def test_update_all_netdiff_failure_quiet(self, stdout, stderr):
+        t = self.topology_model.objects.first()
+        t.parser = "netdiff.NetJsonParser"
+        t.save()
+        responses.add(responses.GET, t.url, status=404)
+        with patch.object(sys, "argv", ["update_topology"]):
+            with patch(
+                "openwisp_network_topology.contextmanagers.logger.exception"
+            ) as mocked_logger:
+                self.topology_model.update_all()
+        self.assertIn("Updating topology", stdout.getvalue())
+        self.assertNotIn("Failed to", stdout.getvalue())
+        self.assertEqual(stderr.getvalue(), "")
+        mocked_logger.assert_not_called()
+        t.refresh_from_db()
+        self.assertEqual(t.parsing_error, "Expecting HTTP 200 ok, got 404")
 
     @responses.activate
     def test_update_all_method_unpublished(self):
