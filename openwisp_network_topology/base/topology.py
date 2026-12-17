@@ -266,21 +266,30 @@ class AbstractTopology(ShareableOrgMixin, TimeStampedEditableModel):
                 using=using,
                 update_fields=update_fields,
             )
+        deferred_fields = self.get_deferred_fields()
         written = {"url", "parser", "strategy"}
         if update_fields is not None:
-            written &= set(update_fields)
+            update_fields = set(update_fields)
+            written &= update_fields
+        else:
+            written -= deferred_fields
+        qs = type(self).objects.using(using).filter(pk=self.pk)
         if written:
-            current = type(self).objects.filter(pk=self.pk).values(*written).first()
+            current = qs.values(*written).first()
+            exists = current is not None
         else:
             current = None
+            exists = update_fields is None and qs.exists()
         config_changed = current is not None and any(
             current[field] != getattr(self, field) for field in written
         )
-        if update_fields is None and current is not None:
+        if update_fields is None and exists:
             fields = [
                 field.name
                 for field in self._meta.concrete_fields
-                if not field.primary_key and field.name != "parsing_error"
+                if not field.primary_key
+                and field.name != "parsing_error"
+                and field.attname not in deferred_fields
             ]
             if config_changed:
                 self.parsing_error = ""
@@ -288,7 +297,7 @@ class AbstractTopology(ShareableOrgMixin, TimeStampedEditableModel):
             update_fields = fields
         elif config_changed:
             self.parsing_error = ""
-            update_fields = set(update_fields) | {"parsing_error"}
+            update_fields = update_fields | {"parsing_error"}
         super().save(
             force_insert=force_insert,
             force_update=force_update,

@@ -1005,6 +1005,55 @@ class TestParsingError(
         self.assertEqual(stdout.getvalue(), "")
         self.assertEqual(stderr.getvalue(), "")
 
+    def test_deferred_field_saves(self):
+        error = "Expecting HTTP 200 ok, got 404"
+        original_url = self.topology.url
+
+        def save(instance):
+            # Avoid post_save broadcast serializing and loading deferred fields.
+            with patch.object(self.topology_model, "json", return_value="{}"):
+                instance.save()
+
+        with self.subTest("deferred protocol stays deferred and preserves state"):
+            t = self.topology_model.objects.defer("protocol").get(pk=self.topology.pk)
+            self.assertIn("protocol", t.get_deferred_fields())
+            self.topology_model.objects.filter(pk=self.topology.pk).update(
+                protocol="BABEL", parsing_error=error
+            )
+            t.label = "deferred protocol label"
+            save(t)
+            self.assertIn("protocol", t.get_deferred_fields())
+            fresh = self.topology_model.objects.get(pk=self.topology.pk)
+            self.assertEqual(fresh.label, "deferred protocol label")
+            self.assertEqual(fresh.protocol, "BABEL")
+            self.assertEqual(fresh.parsing_error, error)
+
+        with self.subTest("deferred url is not loaded and preserves error"):
+            self.topology_model.objects.filter(pk=self.topology.pk).update(
+                url=original_url, parsing_error=error
+            )
+            t = self.topology_model.objects.defer("url").get(pk=self.topology.pk)
+            self.assertIn("url", t.get_deferred_fields())
+            t.label = "deferred url label"
+            save(t)
+            self.assertIn("url", t.get_deferred_fields())
+            fresh = self.topology_model.objects.get(pk=self.topology.pk)
+            self.assertEqual(fresh.label, "deferred url label")
+            self.assertEqual(fresh.url, original_url)
+            self.assertEqual(fresh.parsing_error, error)
+
+        with self.subTest("assigned deferred url updates and clears error"):
+            self.topology_model.objects.filter(pk=self.topology.pk).update(
+                url=original_url, parsing_error=error
+            )
+            t = self.topology_model.objects.defer("url").get(pk=self.topology.pk)
+            new_url = "http://127.0.0.1:9091"
+            t.url = new_url
+            save(t)
+            fresh = self.topology_model.objects.get(pk=self.topology.pk)
+            self.assertEqual(fresh.url, new_url)
+            self.assertEqual(fresh.parsing_error, "")
+
     def test_save_clears_stale_parsing_error_on_configuration_change(self):
         error = "Expecting HTTP 200 ok, got 404"
 
