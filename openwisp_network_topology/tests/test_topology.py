@@ -783,3 +783,53 @@ class TestTopology(CreateOrgMixin, CreateGraphObjectsMixin, LoadMixin, TestCase)
         ):
             topology.save_snapshot()
         self.assertEqual(topology.snapshot_set.count(), count_before)
+
+    @mock.patch("openwisp_network_topology.base.topology.handle_update_topology.delay")
+    def test_receive_skips_link_with_disabled_organization(self, mocked_delay):
+        disabled_org = self._create_org(name="disabled-link-owner")
+        active_org = self._create_org(name="active-link-owner")
+        topology = self._create_topology(
+            label="shared",
+            organization=None,
+            strategy="receive",
+            key="test",
+            parser="netdiff.NetJsonParser",
+            expiration_time=60,
+        )
+        source = self._create_node(
+            topology=topology, organization=disabled_org, addresses=["10.0.0.1"]
+        )
+        target = self._create_node(
+            topology=topology, organization=disabled_org, addresses=["10.0.0.2"]
+        )
+        blocked_link = self._create_link(
+            topology=topology, source=source, target=target, cost=1
+        )
+        active_source = self._create_node(
+            topology=topology, organization=active_org, addresses=["10.0.0.3"]
+        )
+        active_target = self._create_node(
+            topology=topology, organization=active_org, addresses=["10.0.0.4"]
+        )
+        active_link = self._create_link(
+            topology=topology, source=active_source, target=active_target, cost=1
+        )
+        data = topology.json()
+        source.organization = active_org
+        source.save(update_fields=["organization"])
+        target.organization = active_org
+        target.save(update_fields=["organization"])
+        disabled_org.is_active = False
+        disabled_org.save(update_fields=["is_active"])
+        blocked_modified = blocked_link.modified
+        active_modified = active_link.modified
+
+        with freeze_time() as frozen_time:
+            frozen_time.tick(timedelta(seconds=5))
+            topology.receive(data)
+
+        blocked_link.refresh_from_db()
+        active_link.refresh_from_db()
+        self.assertEqual(blocked_link.modified, blocked_modified)
+        self.assertGreater(active_link.modified, active_modified)
+        mocked_delay.assert_called_once()

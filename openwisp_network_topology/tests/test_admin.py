@@ -608,16 +608,49 @@ class TestMultitenantAdmin(
 
     def test_disabled_org_admin_crud_link(self):
         org, topology, node1, link = self._create_disabled_org_objects()
+        create_data = {
+            "source": str(node1.pk),
+            "target": str(link.target.pk),
+            "topology": str(topology.pk),
+            "organization": str(org.pk),
+            "status": "up",
+            "cost": "1",
+            "cost_text": "10",
+        }
         self._test_disabled_org_admin_crud(
             obj=link,
             change_data={"cost_text": "changed"},
-            create_data={
-                "source": str(node1.pk),
-                "target": str(link.target.pk),
-                "topology": str(topology.pk),
-                "cost_text": "10",
-                "enabled": "on",
-            },
+            create_data=create_data,
             organization=org,
             unchanged_field="cost_text",
         )
+        active_org = self._create_org(name="active-link-owner")
+        active_topology = self._create_topology(organization=active_org)
+        active_source = self._create_node(
+            topology=active_topology,
+            organization=active_org,
+            addresses=["192.168.20.1"],
+        )
+        active_target = self._create_node(
+            topology=active_topology,
+            organization=active_org,
+            addresses=["192.168.20.2"],
+        )
+        active_create_data = {
+            **create_data,
+            "source": str(active_source.pk),
+            "target": str(active_target.pk),
+            "topology": str(active_topology.pk),
+            "organization": str(active_topology.organization_id),
+        }
+        links_before = Link.objects.count()
+        self.client.force_login(self._get_admin())
+        response = self.client.post(
+            reverse(f"admin:{self.app_label}_link_add"),
+            active_create_data,
+        )
+        form_errors = None
+        if response.context is not None:
+            form_errors = response.context["adminform"].form.errors
+        self.assertEqual(response.status_code, 302, form_errors)
+        self.assertEqual(Link.objects.count(), links_before + 1)

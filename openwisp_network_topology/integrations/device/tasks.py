@@ -1,7 +1,11 @@
+import logging
+
 import swapper
 from celery import shared_task
 
 from . import settings as app_settings
+
+logger = logging.getLogger(__name__)
 
 
 @shared_task
@@ -29,6 +33,7 @@ def handle_deactivated_device(device_pk):
         return
     DeviceNode = swapper.load_model("topology_device", "DeviceNode")
     DeviceNode.mark_device_links_down(device_pk)
+    logger.info("Completed topology cleanup for deactivated device %s", device_pk)
 
 
 @shared_task

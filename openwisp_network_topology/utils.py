@@ -127,36 +127,67 @@ def validate_organization_write(instance, *relations):
     """
     objects = [instance] + [getattr(instance, name) for name in relations]
     validate_organization_enabled(*objects)
-    # Ingestion can hold related instances for an entire diff. Query their
-    # organizations again so a cached active flag cannot permit later writes.
-    organization_ids = {
-        obj.organization_id for obj in objects if obj.organization_id is not None
-    }
+    organization_ids = set()
+    for obj in objects:
+        organization_id = getattr(obj, "organization_id", None)
+        if organization_id is not None:
+            organization_ids.add(organization_id)
     Organization = swapper.load_model("openwisp_users", "Organization")
+
+    previous = None
+    previous_objects = []
+    if not instance._state.adding:
+        related_fields = ["organization"] + [
+            f"{name}__organization" for name in relations
+        ]
+        queryset = type(instance).objects.filter(pk=instance.pk)
+        if hasattr(instance, "get_queryset"):
+            # The optional integration extends this hook with device relations.
+            # Validation needs their state, not the admin's display-only fields.
+            queryset = instance.get_queryset(queryset).defer(None)
+        previous = queryset.select_related(*related_fields).first()
+        if previous:
+            previous_objects = [previous] + [
+                getattr(previous, name) for name in relations
+            ]
+            validate_organization_enabled(*previous_objects)
+
+    # Ingestion can hold related instances for an entire diff. Keep the
+    # owning module's fresh queryset hook for persisted relations, and reload
+    # relations without a hook when they are new or have changed.
+    related_ids = {}
+    for name, obj in zip(relations, objects[1:]):
+        if obj is None or obj._state.adding:
+            continue
+        relation_unchanged = (
+            previous is not None and getattr(previous, f"{name}_id", None) == obj.pk
+        )
+        if relation_unchanged and not hasattr(type(obj), "get_queryset"):
+            continue
+        related_ids.setdefault(type(obj), set()).add(obj.pk)
+
+    effective_owner_objects = []
+    for Model, identifiers in related_ids.items():
+        queryset = Model.objects.filter(pk__in=identifiers)
+        if hasattr(Model, "get_queryset"):
+            queryset = Model.get_queryset(queryset)
+        queryset = queryset.defer(None).select_related("organization")
+        refreshed_objects = list(queryset)
+        validate_organization_enabled(*refreshed_objects)
+        effective_owner_objects.extend(refreshed_objects)
+
+    if previous is not None and callable(
+        getattr(previous, "get_organization_id", None)
+    ):
+        effective_owner_objects.append(previous)
+    for obj in effective_owner_objects:
+        get_organization_id = getattr(obj, "get_organization_id", None)
+        if callable(get_organization_id):
+            organization_id = get_organization_id()
+            if organization_id is not None:
+                organization_ids.add(organization_id)
+
     if Organization.objects.filter(pk__in=organization_ids, is_active=False).exists():
         raise ValidationError(DISABLED_ORGANIZATION_ERROR)
-    # Endpoints can retain device state loaded before cleanup. Batch the
-    # incoming relations through their owning module's queryset hook.
-    related_ids = {}
-    for obj in objects[1:]:
-        if hasattr(obj, "get_queryset") and not obj._state.adding:
-            related_ids.setdefault(type(obj), set()).add(obj.pk)
-    for Model, identifiers in related_ids.items():
-        queryset = (
-            Model.get_queryset(Model.objects.filter(pk__in=identifiers))
-            .defer(None)
-            .select_related("organization")
-        )
-        validate_organization_enabled(*queryset)
     if instance._state.adding:
         return
-    related_fields = ["organization"] + [f"{name}__organization" for name in relations]
-    queryset = type(instance).objects.filter(pk=instance.pk)
-    if hasattr(instance, "get_queryset"):
-        # The optional integration extends this hook with device relations.
-        # Validation needs their state, not the admin's display-only fields.
-        queryset = instance.get_queryset(queryset).defer(None)
-    previous = queryset.select_related(*related_fields).first()
-    if previous:
-        objects = [previous] + [getattr(previous, name) for name in relations]
-        validate_organization_enabled(*objects)

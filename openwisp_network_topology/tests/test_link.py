@@ -475,3 +475,23 @@ class TestLink(TestOrganizationMixin, CreateGraphObjectsMixin, TestCase):
         link.refresh_from_db()
         self.assertEqual(link.status, "up")
         handler.assert_not_called()
+
+    def test_create_rejects_topology_reassigned_to_disabled_organization(self):
+        topology = self.topology_model.objects.select_related("organization").first()
+        source, target = self._get_nodes()
+        disabled_org = self._create_org(name="disabled-topology-owner")
+        self.topology_model.objects.filter(pk=topology.pk).update(
+            organization_id=disabled_org.pk
+        )
+        disabled_org.is_active = False
+        disabled_org.save(update_fields=["is_active"])
+        link = self.link_model(
+            topology=topology,
+            source=source,
+            target=target,
+            cost=1,
+        )
+
+        with self.assertRaises(ValidationError):
+            link.save()
+        self.assertEqual(self.link_model.objects.filter(pk=link.pk).exists(), False)

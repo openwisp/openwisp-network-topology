@@ -761,7 +761,7 @@ class TestApi(
             "properties": {},
             "user_properties": {},
         }
-        with self.assertNumQueries(15):
+        with self.assertNumQueries(17):
             response = self.client.post(path, data, content_type="application/json")
         self.assertEqual(response.status_code, 201)
         self.assertEqual(response.data["topology"], self.topology.pk)
@@ -783,7 +783,7 @@ class TestApi(
             "organization": org.pk,
         }
         path = reverse("node_list")
-        with self.assertNumQueries(13):
+        with self.assertNumQueries(15):
             response = self.client.post(path, data, content_type="application/json")
         self.assertEqual(response.status_code, 201)
         self.assertEqual(response.data["topology"], topology.pk)
@@ -890,7 +890,7 @@ class TestApi(
             "properties": {},
             "user_properties": {},
         }
-        with self.assertNumQueries(20):
+        with self.assertNumQueries(22):
             response = self.client.post(path, data, content_type="application/json")
         self.assertEqual(response.status_code, 201)
         self.assertEqual(response.data["topology"], self.topology.pk)

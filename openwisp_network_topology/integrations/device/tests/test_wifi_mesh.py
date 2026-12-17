@@ -110,6 +110,16 @@ class TestWifiMeshIntegration(TopologyTestMixin, TransactionTestCase):
             for topo in after.values()
         )
         self.assertFalse(found_after)
+        active_peer = next(peer for peer in devices if peer.pk != device.pk)
+        active_peer_mac = active_peer.mac_address.upper()
+        found_active_after = any(
+            any(
+                v.startswith(f"{active_peer_mac}@")
+                for v in topo["mac_mapping"].values()
+            )
+            for topo in after.values()
+        )
+        self.assertEqual(found_active_after, True)
 
     def test_simple_mesh(self):
         devices, org = self._populate_mesh(SIMPLE_MESH_DATA)

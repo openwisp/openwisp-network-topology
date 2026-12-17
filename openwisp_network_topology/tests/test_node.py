@@ -271,3 +271,21 @@ class TestNode(CreateGraphObjectsMixin, TestOrganizationMixin, TestCase):
         with self.assertRaises(ValidationError):
             node.save()
         self.assertEqual(self.node_model.objects.filter(pk=node.pk).count(), 0)
+
+    def test_create_rejects_topology_reassigned_to_disabled_organization(self):
+        topology = self.topology_model.objects.select_related("organization").first()
+        disabled_org = self._create_org(name="disabled-topology-owner")
+        self.topology_model.objects.filter(pk=topology.pk).update(
+            organization_id=disabled_org.pk
+        )
+        disabled_org.is_active = False
+        disabled_org.save(update_fields=["is_active"])
+        node = self.node_model(
+            topology=topology,
+            label="blocked-node",
+            addresses=["192.168.0.11"],
+        )
+
+        with self.assertRaises(ValidationError):
+            node.save()
+        self.assertEqual(self.node_model.objects.filter(pk=node.pk).exists(), False)

@@ -401,7 +401,7 @@ class AbstractTopology(ShareableOrgMixin, TimeStampedEditableModel):
                 )
                 if link and not any(
                     is_write_blocked(obj)
-                    for obj in (link.topology, link.source, link.target)
+                    for obj in (link, link.topology, link.source, link.target)
                 ):
                     link.save()
         self.update(data)

@@ -25,7 +25,11 @@ from openwisp_utils.admin_theme.menu import MENU
 from openwisp_utils.tests import catch_signal
 
 from ....signals import update_topology
-from ....utils import DEACTIVATED_DEVICE_ERROR, link_status_changed
+from ....utils import (
+    DEACTIVATED_DEVICE_ERROR,
+    DISABLED_ORGANIZATION_ERROR,
+    link_status_changed,
+)
 from ..base.models import logger as models_logger
 from ..base.models import trigger_device_checks_path
 from ..tasks import handle_deactivated_device
@@ -188,7 +192,8 @@ class TestControllerIntegration(Base, TransactionTestCase):
         topology, device, cert = self._create_test_env(parser="netdiff.OpenvpnParser")
         self.assertEqual(DeviceNode.objects.count(), 0)
         with self.subTest("assert number of queries"):
-            with self.assertNumQueries(19):
+            # Node validation and save both verify the current topology owner.
+            with self.assertNumQueries(21):
                 node = self._init_test_node(topology, common_name=cert.common_name)
         self.assertEqual(DeviceNode.objects.count(), 1)
         device_node = DeviceNode.objects.first()
@@ -235,7 +240,7 @@ class TestControllerIntegration(Base, TransactionTestCase):
             except ValueError:
                 self.fail("ValueError raised")
         with self.subTest("assert number of queries"):
-            with self.assertNumQueries(19):
+            with self.assertNumQueries(21):
                 node = self._init_wireguard_test_node(topology)
         self.assertEqual(DeviceNode.objects.count(), 1)
         device_node = DeviceNode.objects.first()
@@ -259,7 +264,7 @@ class TestControllerIntegration(Base, TransactionTestCase):
         )
         self.assertEqual(DeviceNode.objects.count(), 0)
         with self.subTest("assert number of queries"):
-            with self.assertNumQueries(19):
+            with self.assertNumQueries(21):
                 node = self._init_zerotier_test_node(
                     topology, zt_member_id=zerotier_member_id
                 )
@@ -804,6 +809,39 @@ class TestControllerIntegration(Base, TransactionTestCase):
                 existing_link.save()
             existing_link.refresh_from_db()
             self.assertEqual(existing_link.source_id, source.pk)
+
+    def test_shared_device_node_write_rejects_disabled_device_organization(self):
+        organization = self._create_org(name="device-organization")
+        topology = self._create_topology(organization=None)
+        node = self._init_test_node(topology)
+        device = self._create_device(organization=organization)
+        DeviceNode.objects.create(device=device, node=node)
+        self.assertEqual(node.organization_id, None)
+
+        Organization.objects.filter(pk=organization.pk).update(is_active=False)
+        node.label = "changed"
+        with self.assertRaisesMessage(
+            ValidationError, str(DISABLED_ORGANIZATION_ERROR)
+        ):
+            node.save()
+
+        node.refresh_from_db()
+        self.assertEqual(node.label, "test")
+
+    def test_deactivated_device_cleanup_logs_completion(self):
+        device = self._create_device()
+        Device.objects.filter(pk=device.pk).update(_is_deactivated=True)
+
+        with mock.patch.object(DeviceNode, "mark_device_links_down") as mocked_cleanup:
+            with mock.patch(
+                "openwisp_network_topology.integrations.device.tasks.logger.info"
+            ) as mocked_log:
+                handle_deactivated_device(device.pk)
+
+        mocked_cleanup.assert_called_once_with(device.pk)
+        mocked_log.assert_called_once_with(
+            "Completed topology cleanup for deactivated device %s", device.pk
+        )
 
 
 class TestMonitoringIntegration(Base, TransactionTestCase):
