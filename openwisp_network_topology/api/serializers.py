@@ -1,6 +1,8 @@
 from collections import OrderedDict
+from copy import copy
 
 import swapper
+from django.core.exceptions import ValidationError as DjangoValidationError
 from django.urls import reverse
 from django.utils.translation import gettext_lazy as _
 from rest_framework import serializers
@@ -158,8 +160,14 @@ class BaseNodeLinkSerializer(BaseSerializer):
     properties = serializers.JSONField(initial={})
 
     def validate(self, data):
-        instance = self.instance or self.Meta.model(**data)
-        instance.full_clean()
+        # Validate submitted relations without mutating the stored instance.
+        instance = copy(self.instance) if self.instance else self.Meta.model()
+        for field, value in data.items():
+            setattr(instance, field, value)
+        try:
+            instance.full_clean()
+        except DjangoValidationError as error:
+            raise serializers.ValidationError(serializers.as_serializer_error(error))
         data["organization"] = instance.organization
         return data
 
@@ -181,6 +189,14 @@ class BaseNodeLinkSerializer(BaseSerializer):
 class NodeSerializer(BaseNodeLinkSerializer):
     addresses = serializers.JSONField(initial=[])
     user_properties = serializers.JSONField(initial={})
+
+    def get_fields(self):
+        fields = super().get_fields()
+        # The save guard checks the submitted topology as well as the node.
+        fields["topology"].queryset = fields["topology"].queryset.select_related(
+            "organization"
+        )
+        return fields
 
     class Meta:
         model = Node
@@ -226,6 +242,18 @@ class LinkSerializer(BaseNodeLinkSerializer):
         initial={},
         help_text=_("If you need to add additional data to this link use this field"),
     )
+
+    def get_fields(self):
+        # organizations are needed by AbstractLink.clean() to check
+        # whether writes are blocked; select_related() here avoids a
+        # separate query per field when a new instance is validated
+        fields = super().get_fields()
+        for field_name in ("topology", "source", "target"):
+            queryset = fields[field_name].queryset
+            if field_name in ("source", "target"):
+                queryset = Node.get_queryset(queryset).defer(None)
+            fields[field_name].queryset = queryset.select_related("organization")
+        return fields
 
     class Meta:
         model = Link

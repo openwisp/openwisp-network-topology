@@ -14,4 +14,9 @@ fi
 python -m pip install -U pip wheel setuptools
 python -m pip install -U -e .
 python -m pip install -U -r requirements-test.txt
+# TODO: Remove these overrides when the disabled-organization changes are merged.
+python -m pip install --upgrade --force-reinstall --no-deps --no-cache-dir \
+    https://github.com/openwisp/openwisp-users/tarball/issues/522-disabled-org
+python -m pip install --upgrade --force-reinstall --no-deps --no-cache-dir \
+    https://github.com/openwisp/openwisp-controller/tarball/issues/1393-disabled-org
 python -m pip install "${DJANGO_VERSION:?Set DJANGO_VERSION to a CI matrix value}"
