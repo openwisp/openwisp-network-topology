@@ -9,25 +9,17 @@ openwisp-network-topology
     :target: https://coveralls.io/github/openwisp/openwisp-network-topology
     :alt: Test Coverage
 
-.. image:: https://img.shields.io/librariesio/github/openwisp/openwisp-network-topology
-    :target: https://libraries.io/github/openwisp/openwisp-network-topology#repository_dependencies
-    :alt: Dependency monitoring
-
 .. image:: https://img.shields.io/gitter/room/nwjs/nw.js.svg
     :target: https://gitter.im/openwisp/general
     :alt: chat
 
 .. image:: https://badge.fury.io/py/openwisp-network-topology.svg
-    :target: http://badge.fury.io/py/openwisp-network-topology
+    :target: https://pypi.org/project/openwisp-network-topology/
     :alt: Pypi Version
 
 .. image:: https://pepy.tech/badge/openwisp-network-topology
     :target: https://pepy.tech/project/openwisp-network-topology
     :alt: downloads
-
-.. image:: https://img.shields.io/badge/code%20style-black-000000.svg
-    :target: https://pypi.org/project/black/
-    :alt: code style: black
 
 .. image:: https://github.com/openwisp/openwisp-network-topology/raw/docs/docs/demo_network_topology.gif
     :alt: Features Highlights
