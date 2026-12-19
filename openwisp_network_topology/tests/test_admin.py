@@ -114,7 +114,7 @@ class TestAdmin(CreateGraphObjectsMixin, CreateOrgMixin, LoadMixin, TestCase):
 
     @capture_any_output()
     @responses.activate
-    def test_update_selected_failed(self):
+    def test_update_selected_failed(self, stdout, stderr):
         t = self.topology_model.objects.first()
         t.parser = "netdiff.NetJsonParser"
         t.save()
@@ -126,16 +126,43 @@ class TestAdmin(CreateGraphObjectsMixin, CreateOrgMixin, LoadMixin, TestCase):
             content_type="application/json",
         )
         self.node_model.objects.all().delete()
-        response = self.client.post(
-            self.changelist_path,
-            {"action": "update_selected", "_selected_action": str(t.pk)},
-            follow=True,
-        )
+        with patch("openwisp_network_topology.admin.log_failure") as mocked_log_failure:
+            response = self.client.post(
+                self.changelist_path,
+                {"action": "update_selected", "_selected_action": str(t.pk)},
+                follow=True,
+            )
         self.assertEqual(self.node_model.objects.count(), 0)
         self.assertEqual(self.link_model.objects.count(), 0)
         message = list(response.context["messages"])[0]
         self.assertEqual(message.tags, "error")
         self.assertIn("not updated", message.message)
+        self.assertIn("Expecting HTTP 200 ok, got 404", message.message)
+        mocked_log_failure.assert_not_called()
+        self.assertNotIn("Failed to", stdout.getvalue())
+        self.assertNotIn("Failed to", stderr.getvalue())
+        t.refresh_from_db()
+        self.assertEqual(t.parsing_error, "Expecting HTTP 200 ok, got 404")
+
+    @capture_any_output()
+    def test_update_selected_unexpected_error_logged(self, stdout, stderr):
+        t = self.topology_model.objects.first()
+        with patch.object(
+            self.topology_model, "update", side_effect=RuntimeError("boom")
+        ):
+            with patch(
+                "openwisp_network_topology.contextmanagers.logger.exception"
+            ) as mocked_logger:
+                response = self.client.post(
+                    self.changelist_path,
+                    {"action": "update_selected", "_selected_action": str(t.pk)},
+                    follow=True,
+                )
+        message = list(response.context["messages"])[0]
+        self.assertEqual(message.tags, "error")
+        self.assertIn("boom", message.message)
+        self.assertIn("Failed to", stdout.getvalue())
+        mocked_logger.assert_called_once()
 
     def test_topology_viewonsite(self):
         topology = self.topology_model.objects.first()
@@ -237,6 +264,32 @@ class TestAdmin(CreateGraphObjectsMixin, CreateOrgMixin, LoadMixin, TestCase):
             response, '<div class="readonly">{0}</div>'.format(topology.pk)
         )
         self.assertContains(response, '<div class="djnjg-overlay">')
+
+    def test_topology_parsing_error_field(self):
+        topology = self.topology_model.objects.first()
+        change_path = reverse(
+            "{0}_topology_change".format(self.prefix), args=[topology.pk]
+        )
+        add_path = reverse("{0}_topology_add".format(self.prefix))
+
+        with self.subTest("field hidden for healthy topology"):
+            response = self.client.get(change_path)
+            self.assertEqual(response.status_code, 200)
+            self.assertNotContains(response, "field-parsing_error")
+
+        with self.subTest("field hidden in add form"):
+            response = self.client.get(add_path)
+            self.assertEqual(response.status_code, 200)
+            self.assertNotContains(response, "field-parsing_error")
+
+        with self.subTest("field shown when parsing error is set"):
+            error = "Expecting HTTP 200 ok, got 404"
+            topology.parsing_error = error
+            topology.save(update_fields=["parsing_error"])
+            response = self.client.get(change_path)
+            self.assertEqual(response.status_code, 200)
+            self.assertContains(response, "field-parsing_error")
+            self.assertContains(response, error)
 
     def test_topology_visualize_view(self):
         t = self.topology_model.objects.first()

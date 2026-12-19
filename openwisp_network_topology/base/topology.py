@@ -1,10 +1,13 @@
 import json
+import logging
+import re
 from collections import OrderedDict
 from datetime import datetime, timedelta
+from html import escape
 
 import swapper
 from django.core.exceptions import ValidationError
-from django.db import models
+from django.db import models, transaction
 from django.db.models.signals import post_save
 from django.dispatch import receiver
 from django.urls import reverse
@@ -13,6 +16,8 @@ from django.utils.module_loading import import_string
 from django.utils.timezone import now
 from django.utils.translation import gettext_lazy as _
 from netdiff import NetJsonParser, diff
+from netdiff.exceptions import NetdiffException
+from openwisp_notifications.signals import notify
 from rest_framework.utils.encoders import JSONEncoder
 
 from openwisp_users.mixins import ShareableOrgMixin
@@ -23,6 +28,8 @@ from ..settings import PARSERS, TIMEOUT
 from ..signals import update_topology
 from ..tasks import handle_update_topology
 from ..utils import print_info
+
+logger = logging.getLogger(__name__)
 
 STRATEGIES = (("fetch", _("FETCH")), ("receive", _("RECEIVE")))
 
@@ -75,6 +82,7 @@ class AbstractTopology(ShareableOrgMixin, TimeStampedEditableModel):
     version = models.CharField(_("version"), max_length=24, blank=True)
     revision = models.CharField(_("revision"), max_length=64, blank=True)
     metric = models.CharField(_("metric"), max_length=24, blank=True)
+    parsing_error = models.TextField(_("parsing error"), blank=True)
 
     status = {"added": "up", "removed": "down", "changed": "up"}
     action = {"added": "add", "changed": "change", "removed": "remove"}
@@ -115,22 +123,187 @@ class AbstractTopology(ShareableOrgMixin, TimeStampedEditableModel):
     def snapshot_model(self):
         return self.snapshot_set.model
 
+    def _notify(self, level, verb, message, description=""):
+        verb = str(verb)
+        message = str(message)
+
+        def _send():
+            try:
+                notify.send(
+                    sender=self,
+                    target=self,
+                    action_object=self,
+                    type="generic_message",
+                    verb=verb,
+                    message=message,
+                    description=description,
+                    level=level,
+                )
+            except Exception:
+                logger.exception(
+                    "Failed to send parsing error notification for topology %s",
+                    self.pk,
+                )
+
+        transaction.on_commit(_send)
+
+    def _escape_notification_text(self, value):
+        escaped = escape(str(value), quote=False)
+        escaped = re.sub(r"([\\`*_{}\[\]()#+\-.!])", r"\\\1", escaped)
+        return escaped.replace("{", "{{").replace("}", "}}")
+
+    def _format_error_description(self, error_msg):
+        return self._escape_notification_text(
+            _("The topology URL could not be parsed: %(error)s") % {"error": error_msg}
+        )
+
+    def _format_target_link(self):
+        label = self._escape_notification_text(self)
+        return f"[{label}]({{notification.target_link}})"
+
+    def _record_parsing_error(self, error, fetched_config=None):
+        if self._state.adding or not self.pk:
+            return
+        error_msg = str(error) or error.__class__.__name__
+        model = type(self)
+        config_filter = fetched_config or {
+            "url": self.url,
+            "parser": self.parser,
+            "strategy": self.strategy,
+        }
+        updated = model.objects.filter(
+            pk=self.pk, parsing_error="", **config_filter
+        ).update(parsing_error=error_msg, modified=now())
+        if updated:
+            self.parsing_error = error_msg
+            self._notify(
+                "error",
+                _("encountered a parsing error"),
+                str(
+                    _("Unable to fetch or parse topology data for %(link)s.")
+                    % {"link": self._format_target_link()}
+                ),
+                self._format_error_description(error_msg),
+            )
+            return
+        if (
+            model.objects.filter(pk=self.pk, **config_filter)
+            .exclude(parsing_error__in=["", error_msg])
+            .update(parsing_error=error_msg, modified=now())
+        ):
+            self.parsing_error = error_msg
+        elif (
+            self.parsing_error != error_msg
+            and model.objects.filter(
+                pk=self.pk, parsing_error=error_msg, **config_filter
+            ).exists()
+        ):
+            self.parsing_error = error_msg
+
     def get_topology_data(self, data=None):
         """
         gets latest topology data
         """
-        # if data is ``None`` it will be fetched from ``self.url``
-        latest = self.parser_class(data=data, url=self.url, timeout=TIMEOUT)
+        track_error = self.strategy == "fetch" and data is None
+        fetched_config = {
+            "url": self.url,
+            "parser": self.parser,
+            "strategy": self.strategy,
+        }
+        try:
+            # if data is ``None`` it will be fetched from ``self.url``
+            latest = self.parser_class(data=data, url=self.url, timeout=TIMEOUT)
+        except NetdiffException as e:
+            if track_error:
+                self._record_parsing_error(e, fetched_config=fetched_config)
+            raise
         # update topology attributes if needed
-        changed = False
+        changed_fields = []
         for attr in ["protocol", "version", "metric"]:
             latest_attr = getattr(latest, attr)
             if getattr(self, attr) != latest_attr:
                 setattr(self, attr, latest_attr)
-                changed = True
-        if changed:
-            self.save()
+                changed_fields.append(attr)
+        if changed_fields:
+            if self._state.adding:
+                self.save()
+            else:
+                self.save(update_fields=changed_fields + ["modified"])
+        recovered = False
+        if track_error and not self._state.adding and self.pk:
+            recovered = bool(
+                type(self)
+                .objects.filter(pk=self.pk, **fetched_config)
+                .exclude(parsing_error="")
+                .update(parsing_error="", modified=now())
+            )
+        if recovered:
+            self.parsing_error = ""
+            self._notify(
+                "info",
+                _("resolved a parsing error"),
+                str(
+                    _("Topology data for %(link)s is available again.")
+                    % {"link": self._format_target_link()}
+                ),
+                str(_("The previous topology parsing error has been resolved.")),
+            )
         return latest
+
+    def save(
+        self,
+        force_insert=False,
+        force_update=False,
+        using=None,
+        update_fields=None,
+    ):
+        if self._state.adding or force_insert:
+            if self.strategy != "fetch":
+                self.parsing_error = ""
+            return super().save(
+                force_insert=force_insert,
+                force_update=force_update,
+                using=using,
+                update_fields=update_fields,
+            )
+        deferred_fields = self.get_deferred_fields()
+        written = {"url", "parser", "strategy"}
+        if update_fields is not None:
+            update_fields = set(update_fields)
+            written &= update_fields
+        else:
+            written -= deferred_fields
+        qs = type(self).objects.using(using).filter(pk=self.pk)
+        if written:
+            current = qs.values(*written).first()
+            exists = current is not None
+        else:
+            current = None
+            exists = update_fields is None and qs.exists()
+        config_changed = current is not None and any(
+            current[field] != getattr(self, field) for field in written
+        )
+        if update_fields is None and exists:
+            fields = [
+                field.name
+                for field in self._meta.concrete_fields
+                if not field.primary_key
+                and field.name != "parsing_error"
+                and field.attname not in deferred_fields
+            ]
+            if config_changed:
+                self.parsing_error = ""
+                fields.append("parsing_error")
+            update_fields = fields
+        elif config_changed:
+            self.parsing_error = ""
+            update_fields = update_fields | {"parsing_error"}
+        super().save(
+            force_insert=force_insert,
+            force_update=force_update,
+            using=using,
+            update_fields=update_fields,
+        )
 
     def diff(self, data=None):
         """shortcut to netdiff.diff"""
@@ -382,7 +555,10 @@ class AbstractTopology(ShareableOrgMixin, TimeStampedEditableModel):
         for topology in queryset:
             print_info("Updating topology {0}".format(topology))
             with log_failure("update", topology):
-                topology.update()
+                try:
+                    topology.update()
+                except NetdiffException:
+                    pass
         cls().link_model.delete_expired_links()
         cls().node_model.delete_expired_nodes()
 

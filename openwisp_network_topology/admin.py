@@ -12,6 +12,7 @@ from django.urls import re_path, reverse
 from django.utils.safestring import mark_safe
 from django.utils.translation import gettext_lazy as _
 from flat_json_widget.widgets import FlatJsonWidget
+from netdiff.exceptions import NetdiffException
 
 from openwisp_users.multitenancy import (
     MultitenantAdminMixin,
@@ -87,6 +88,7 @@ class TopologyAdmin(
         "version",
         "revision",
         "metric",
+        "parsing_error",
         "receive_url",
     ]
     copyable_fields = ["uuid"]
@@ -108,6 +110,7 @@ class TopologyAdmin(
         "version",
         "revision",
         "metric",
+        "parsing_error",
         "created",
     ]
     receive_url_name = "receive_topology"
@@ -121,6 +124,8 @@ class TopologyAdmin(
             # Receive URL cannot be created without an object.
             # Hence, remove the "receive_url" field.
             fields.remove("receive_url")
+        if not obj or not obj.parsing_error:
+            fields.remove("parsing_error")
         return fields
 
     def get_actions(self, request, action_location=None):
@@ -193,8 +198,9 @@ class TopologyAdmin(
                     item.update()
                 except Exception as e:
                     failed.append("{0}: {1}".format(item.label, str(e)))
-                    with log_failure("update topology admin action", item):
-                        raise e
+                    if not isinstance(e, NetdiffException):
+                        with log_failure("update topology admin action", item):
+                            raise e
             else:
                 ignored.append(item)
         # remove item from items if ignored.
