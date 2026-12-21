@@ -11,6 +11,7 @@ from swapper import get_model_name, load_model
 
 from openwisp_utils.base import UUIDModel
 
+from ....utils import is_write_blocked, validate_organization_enabled
 from .. import settings as app_settings
 
 logger = logging.getLogger(__name__)
@@ -77,6 +78,19 @@ class AbstractDeviceNode(UUIDModel):
             return getattr(cls, opts["auto_create"])(node)
 
     @classmethod
+    def _device_filter(cls, node):
+        """
+        Base Device queryset filter shared by all ``auto_create_*``
+        methods: excludes deactivated devices and devices belonging to
+        a disabled organization, and narrows down to the node's
+        organization when the node is not shared.
+        """
+        device_filter = models.Q(_is_deactivated=False, organization__is_active=True)
+        if node.organization_id:
+            device_filter &= models.Q(organization_id=node.organization_id)
+        return device_filter
+
+    @classmethod
     def auto_create_openvpn(cls, node):
         """
         Implementation of the integration between
@@ -88,12 +102,18 @@ class AbstractDeviceNode(UUIDModel):
             return
 
         Device = load_model("config", "Device")
-        device_filter = models.Q(config__vpnclient__cert__common_name=common_name)
-        if node.organization_id:
-            device_filter &= models.Q(organization_id=node.organization_id)
+        device_filter = models.Q(
+            config__vpnclient__cert__common_name=common_name
+        ) & cls._device_filter(node)
         device = (
-            Device.objects.only(
-                "id", "name", "last_ip", "management_ip", "organization_id"
+            Device.objects.select_related("organization")
+            .only(
+                "id",
+                "name",
+                "last_ip",
+                "management_ip",
+                "_is_deactivated",
+                "organization__is_active",
             )
             .filter(device_filter)
             .first()
@@ -116,12 +136,18 @@ class AbstractDeviceNode(UUIDModel):
             except ValueError:
                 # invalid IP address
                 continue
-        device_filter = models.Q(config__vpnclient__ip__ip_address__in=ip_addresses)
-        if node.organization_id:
-            device_filter &= models.Q(organization_id=node.organization_id)
+        device_filter = models.Q(
+            config__vpnclient__ip__ip_address__in=ip_addresses
+        ) & cls._device_filter(node)
         device = (
-            Device.objects.only(
-                "id", "name", "last_ip", "management_ip", "organization_id"
+            Device.objects.select_related("organization")
+            .only(
+                "id",
+                "name",
+                "last_ip",
+                "management_ip",
+                "_is_deactivated",
+                "organization__is_active",
             )
             .filter(device_filter)
             .first()
@@ -144,12 +170,16 @@ class AbstractDeviceNode(UUIDModel):
         Device = load_model("config", "Device")
         device_filter = models.Q(
             config__vpnclient__secret__startswith=zerotier_member_id
-        )
-        if node.organization_id:
-            device_filter &= models.Q(organization_id=node.organization_id)
+        ) & cls._device_filter(node)
         device = (
-            Device.objects.only(
-                "id", "name", "last_ip", "management_ip", "organization_id"
+            Device.objects.select_related("organization")
+            .only(
+                "id",
+                "name",
+                "last_ip",
+                "management_ip",
+                "_is_deactivated",
+                "organization__is_active",
             )
             .filter(device_filter)
             .first()
@@ -169,12 +199,16 @@ class AbstractDeviceNode(UUIDModel):
         Device = load_model("config", "Device")
         device_filter = models.Q(
             mac_address__iexact=node.addresses[0].rpartition("@")[0]
-        )
-        if node.organization_id:
-            device_filter &= models.Q(organization_id=node.organization_id)
+        ) & cls._device_filter(node)
         device = (
-            Device.objects.only(
-                "id", "name", "last_ip", "management_ip", "organization_id"
+            Device.objects.select_related("organization")
+            .only(
+                "id",
+                "name",
+                "last_ip",
+                "management_ip",
+                "_is_deactivated",
+                "organization__is_active",
             )
             .filter(device_filter)
             .first()
@@ -226,7 +260,21 @@ class AbstractDeviceNode(UUIDModel):
         return cls.objects.filter(
             models.Q(node__source_link_set__pk=link.pk)
             | models.Q(node__target_link_set__pk=link.pk)
-        ).select_related("device", "node")
+        ).select_related("device__organization", "node")
+
+    @classmethod
+    def mark_device_links_down(cls, device_id):
+        """
+        Marks the links of a deactivated device's nodes as down.
+        """
+        Link = load_model("topology", "Link")
+        node_ids = cls.objects.filter(
+            device_id=device_id, device___is_deactivated=True
+        ).values_list("node_id", flat=True)
+        links = Link.objects.filter(
+            models.Q(source_id__in=node_ids) | models.Q(target_id__in=node_ids)
+        )
+        Link.mark_down(links)
 
     @classmethod
     def trigger_device_updates(cls, link):
@@ -236,12 +284,52 @@ class AbstractDeviceNode(UUIDModel):
         """
         if link.topology.parser not in cls.ENABLED_PARSERS:
             return
+        if is_write_blocked(link.topology):
+            return
         for device_node in cls.filter_by_link(link):
+            if is_write_blocked(device_node.device):
+                continue
             device_node.link_action(link, link.status)
             # triggers monitoring checks if OpenWISP Monitoring is enabled
             if "openwisp_monitoring.device" in settings.INSTALLED_APPS:
                 run_checks = import_string(trigger_device_checks_path)
                 run_checks.delay(device_node.device.pk, recovery=link.status == "up")
+
+    def save(self, *args, **kwargs):
+        validate_organization_enabled(self.device, self.node, self.node.topology)
+        # Matchers may retain a device while it is disabled elsewhere. Re-read
+        # eligibility at insertion, without coordinating controller lifecycle locks.
+        device = (
+            type(self.device)
+            .objects.select_related("organization")
+            .get(pk=self.device_id)
+        )
+        node = (
+            self.node.get_queryset(
+                type(self.node).objects.select_related(
+                    "organization", "topology__organization"
+                )
+            )
+            .defer(None)
+            .get(pk=self.node_id)
+        )
+        validate_organization_enabled(device, node, node.topology)
+        if not self._state.adding:
+            previous = (
+                type(self)
+                .objects.select_related(
+                    "device__organization",
+                    "node__organization",
+                    "node__topology__organization",
+                )
+                .filter(pk=self.pk)
+                .first()
+            )
+            if previous:
+                validate_organization_enabled(
+                    previous.device, previous.node, previous.node.topology
+                )
+        super().save(*args, **kwargs)
 
 
 class AbstractWifiMesh(UUIDModel):
@@ -282,6 +370,10 @@ class AbstractWifiMesh(UUIDModel):
                 '"OPENIWSP_NETWORK_TOPOLOGY_WIFI_MESH_INTEGRATION" is set to "False".'
             )
         Link = load_model("topology", "Link")
+        Organization = load_model("openwisp_users", "Organization")
+        organization_ids = Organization.active.filter(
+            pk__in=organization_ids
+        ).values_list("pk", flat=True)
         for org_id in organization_ids:
             intermediate_topologies = cls._create_intermediate_topologies(
                 org_id, discard_older_data_time
@@ -311,9 +403,9 @@ class AbstractWifiMesh(UUIDModel):
         """
         DeviceData = load_model("device_monitoring", "DeviceData")
         intermediate_topologies = {}
-        query = DeviceData.objects.filter(organization_id=organization_id).only(
-            "mac_address"
-        )
+        query = DeviceData.objects.filter(
+            organization_id=organization_id, _is_deactivated=False
+        ).only("mac_address")
         discard_older_data_time = now() - timedelta(seconds=discard_older_data_time)
         for device_data in query.iterator():
             try:

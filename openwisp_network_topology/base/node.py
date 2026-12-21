@@ -21,7 +21,7 @@ from openwisp_utils.base import TimeStampedEditableModel
 
 from .. import settings as app_settings
 from ..signals import update_topology
-from ..utils import print_info
+from ..utils import print_info, validate_organization_write
 
 
 class AbstractNode(ShareableOrgMixin, TimeStampedEditableModel):
@@ -55,14 +55,18 @@ class AbstractNode(ShareableOrgMixin, TimeStampedEditableModel):
         return self.name
 
     def full_clean(self, *args, **kwargs):
-        self.organization_id = self.get_organization_id()
+        if self.topology_id is not None:
+            self.organization_id = self.get_organization_id()
         return super().full_clean(*args, **kwargs)
 
     def clean(self):
+        if self.topology_id is not None:
+            validate_organization_write(self, "topology")
         if self.properties is None:
             self.properties = {}
 
     def save(self, *args, **kwargs):
+        validate_organization_write(self, "topology")
         super().save(*args, **kwargs)
 
     @property
@@ -140,7 +144,8 @@ class AbstractNode(ShareableOrgMixin, TimeStampedEditableModel):
         """
         needle = '"{}"'.format(address)
         return (
-            cls.objects.filter(topology=topology)
+            cls.get_queryset(cls.objects.filter(topology=topology))
+            .defer(None)
             .annotate(_addresses_text=Cast("addresses", output_field=TextField()))
             .filter(_addresses_text__contains=needle)
             .first()
@@ -189,7 +194,7 @@ class AbstractNode(ShareableOrgMixin, TimeStampedEditableModel):
 
     @classmethod
     def get_queryset(cls, qs):
-        """admin list queryset"""
+        """Load related objects for admin display and write validation."""
         return qs.select_related("organization", "topology")
 
 

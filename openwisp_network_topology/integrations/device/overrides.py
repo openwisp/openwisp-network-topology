@@ -113,3 +113,15 @@ Node.get_organization_id = node_get_organization_id
 Node.get_queryset = node_get_queryset
 Link.get_queryset = link_get_queryset
 Topology.get_nodes_queryset = topology_get_nodes_queryset
+
+
+def node_is_deactivated(self):
+    """Expose device state to core guards without requiring this integration."""
+    if self._state.adding:
+        return False
+    if hasattr(self, "devicenode"):
+        return self.devicenode.device.is_deactivated()
+    return False
+
+
+Node.is_deactivated = node_is_deactivated

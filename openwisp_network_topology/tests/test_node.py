@@ -214,3 +214,78 @@ class TestNode(CreateGraphObjectsMixin, TestOrganizationMixin, TestCase):
                     topology=org_topology,
                     organization=self._get_org("default"),
                 )
+
+    def test_clean_disabled_organization(self):
+        org = self._get_org()
+        org.is_active = False
+        org.save(update_fields=["is_active"])
+        topology = self.topology_model.objects.first()
+        node = topology._create_node(addresses=["192.168.0.10"], label="test node")
+        with self.assertRaises(ValidationError):
+            node.full_clean()
+
+    def test_direct_save_disabled_organization(self):
+        topology = self.topology_model.objects.first()
+        node = topology._create_node(addresses=["192.168.0.10"], label="original")
+        node.save()
+        topology.organization.is_active = False
+        topology.organization.save(update_fields=["is_active"])
+
+        with self.subTest("create"):
+            new_node = topology._create_node(addresses=["192.168.0.11"])
+            with self.assertRaises(ValidationError):
+                new_node.save()
+            self.assertEqual(self.node_model.objects.filter(pk=new_node.pk).count(), 0)
+
+        with self.subTest("update"):
+            node.label = "changed"
+            with self.assertRaises(ValidationError):
+                node.save()
+            node.refresh_from_db()
+            self.assertEqual(node.label, "original")
+
+    def test_cannot_reassign_disabled_organization(self):
+        disabled_org = self._get_org()
+        active_org = self._create_org(name="active")
+        topology = self._create_topology(organization=None)
+        node = self._create_node(topology=topology, organization=disabled_org)
+        disabled_org.is_active = False
+        disabled_org.save(update_fields=["is_active"])
+        node.organization = active_org
+
+        with self.subTest("validation"):
+            with self.assertRaises(ValidationError):
+                node.full_clean()
+
+        with self.subTest("direct save"):
+            with self.assertRaises(ValidationError):
+                node.save()
+            node.refresh_from_db()
+            self.assertEqual(node.organization_id, disabled_org.pk)
+
+    def test_create_rejects_cached_active_organization(self):
+        topology = self.topology_model.objects.first()
+        node = topology._create_node(addresses=["192.168.0.11"])
+        organization = topology.organization
+        type(organization).objects.filter(pk=organization.pk).update(is_active=False)
+        with self.assertRaises(ValidationError):
+            node.save()
+        self.assertEqual(self.node_model.objects.filter(pk=node.pk).count(), 0)
+
+    def test_create_rejects_topology_reassigned_to_disabled_organization(self):
+        topology = self.topology_model.objects.select_related("organization").first()
+        disabled_org = self._create_org(name="disabled-topology-owner")
+        self.topology_model.objects.filter(pk=topology.pk).update(
+            organization_id=disabled_org.pk
+        )
+        disabled_org.is_active = False
+        disabled_org.save(update_fields=["is_active"])
+        node = self.node_model(
+            topology=topology,
+            label="blocked-node",
+            addresses=["192.168.0.11"],
+        )
+
+        with self.assertRaises(ValidationError):
+            node.save()
+        self.assertEqual(self.node_model.objects.filter(pk=node.pk).exists(), False)

@@ -9,6 +9,7 @@ from django.db import transaction
 from django.test import TransactionTestCase
 from django.urls import reverse
 from django.utils.module_loading import import_string
+from django.utils.timezone import now
 from openwisp_ipam.tests import CreateModelsMixin as SubnetIpamMixin
 
 from openwisp_controller.config.tests.utils import (
@@ -21,9 +22,17 @@ from openwisp_network_topology.tests.utils import CreateGraphObjectsMixin
 from openwisp_users.tests.utils import TestOrganizationMixin
 from openwisp_utils.admin_theme.dashboard import DASHBOARD_CHARTS, DASHBOARD_TEMPLATES
 from openwisp_utils.admin_theme.menu import MENU
+from openwisp_utils.tests import catch_signal
 
+from ....signals import update_topology
+from ....utils import (
+    DEACTIVATED_DEVICE_ERROR,
+    DISABLED_ORGANIZATION_ERROR,
+    link_status_changed,
+)
 from ..base.models import logger as models_logger
 from ..base.models import trigger_device_checks_path
+from ..tasks import handle_deactivated_device
 
 Node = swapper.load_model("topology", "Node")
 Link = swapper.load_model("topology", "Link")
@@ -183,7 +192,8 @@ class TestControllerIntegration(Base, TransactionTestCase):
         topology, device, cert = self._create_test_env(parser="netdiff.OpenvpnParser")
         self.assertEqual(DeviceNode.objects.count(), 0)
         with self.subTest("assert number of queries"):
-            with self.assertNumQueries(15):
+            # Node validation and save both verify the current topology owner.
+            with self.assertNumQueries(21):
                 node = self._init_test_node(topology, common_name=cert.common_name)
         self.assertEqual(DeviceNode.objects.count(), 1)
         device_node = DeviceNode.objects.first()
@@ -230,7 +240,7 @@ class TestControllerIntegration(Base, TransactionTestCase):
             except ValueError:
                 self.fail("ValueError raised")
         with self.subTest("assert number of queries"):
-            with self.assertNumQueries(15):
+            with self.assertNumQueries(21):
                 node = self._init_wireguard_test_node(topology)
         self.assertEqual(DeviceNode.objects.count(), 1)
         device_node = DeviceNode.objects.first()
@@ -254,7 +264,7 @@ class TestControllerIntegration(Base, TransactionTestCase):
         )
         self.assertEqual(DeviceNode.objects.count(), 0)
         with self.subTest("assert number of queries"):
-            with self.assertNumQueries(15):
+            with self.assertNumQueries(21):
                 node = self._init_zerotier_test_node(
                     topology, zt_member_id=zerotier_member_id
                 )
@@ -331,7 +341,7 @@ class TestControllerIntegration(Base, TransactionTestCase):
         )
         link.full_clean()
         link.save()
-        with self.assertNumQueries(6):
+        with self.assertNumQueries(9):
             link.status = "down"
             link.save()
         device.refresh_from_db()
@@ -355,7 +365,7 @@ class TestControllerIntegration(Base, TransactionTestCase):
         )
         link.full_clean()
         link.save()
-        with self.assertNumQueries(6):
+        with self.assertNumQueries(9):
             link.status = "up"
             link.save()
         device.refresh_from_db()
@@ -477,6 +487,361 @@ class TestControllerIntegration(Base, TransactionTestCase):
         org2_node = DeviceNode.objects.get(device=org2_device).node
         self.assertEqual(org1_node.organization, org1)
         self.assertEqual(org2_node.get_organization_id(), org2.id)
+
+    def test_auto_create_openvpn_deactivated_device(self):
+        topology, device, cert = self._create_test_env(parser="netdiff.OpenvpnParser")
+        device.deactivate()
+        self._init_test_node(topology, common_name=cert.common_name)
+        self.assertEqual(DeviceNode.objects.count(), 0)
+
+    def test_auto_create_openvpn_disabled_organization(self):
+        # the device's organization is disabled while the topology/node
+        # stay shared (organization=None), otherwise node creation
+        # itself would already be blocked by the disabled organization
+        org = self._create_org(name="devorg")
+        shared_vpn = self._create_vpn(name="test VPN", organization=None)
+        self._create_template(
+            name="VPN",
+            type="vpn",
+            vpn=shared_vpn,
+            config=shared_vpn.auto_client(),
+            default=True,
+            organization=None,
+        )
+        device = self._create_device(organization=org)
+        self._create_config(device=device)
+        cert = device.config.vpnclient_set.first().cert
+        shared_topology = self._create_topology(
+            organization=None, parser="netdiff.OpenvpnParser"
+        )
+        org.is_active = False
+        org.save(update_fields=["is_active"])
+        self._init_test_node(shared_topology, common_name=cert.common_name)
+        self.assertEqual(DeviceNode.objects.count(), 0)
+
+    def _create_openvpn_up_link(self, topology, device, cert):
+        node = self._init_test_node(
+            topology, addresses=["netjson_id", "10.0.0.2"], common_name=cert.common_name
+        )
+        node2 = self._init_test_node(topology, addresses=["netjson_id2"], label="test2")
+        device.management_ip = None
+        device.save()
+        link = Link(
+            source=node,
+            target=node2,
+            status="down",
+            topology=topology,
+            organization=topology.organization,
+            cost=1,
+        )
+        link.full_clean()
+        link.save()
+        return link
+
+    @mock.patch(f"{trigger_device_checks_path}.delay")
+    def test_trigger_device_updates_deactivated_device(self, mocked_run_checks):
+        topology, device, cert = self._create_test_env(parser="netdiff.OpenvpnParser")
+        link = self._create_openvpn_up_link(topology, device, cert)
+        device.deactivate()
+        link.status = "up"
+        # A status task queued before deactivation must remain harmless.
+        link.send_status_changed_signal()
+        device.refresh_from_db()
+        self.assertEqual(device.management_ip, None)
+        mocked_run_checks.assert_not_called()
+
+    @mock.patch(f"{trigger_device_checks_path}.delay")
+    def test_trigger_device_updates_disabled_organization(self, mocked_run_checks):
+        topology, device, cert = self._create_test_env(parser="netdiff.OpenvpnParser")
+        link = self._create_openvpn_up_link(topology, device, cert)
+        topology.organization.is_active = False
+        topology.organization.save(update_fields=["is_active"])
+        link.status = "up"
+        # An already queued status signal must also respect the restriction,
+        # independently of the model save guard.
+        link.send_status_changed_signal()
+        device.refresh_from_db()
+        self.assertEqual(device.management_ip, None)
+        mocked_run_checks.assert_not_called()
+
+    def test_device_deactivated_marks_links_down(self):
+        topology, device, cert = self._create_test_env(parser="netdiff.OpenvpnParser")
+        node = self._init_test_node(topology, common_name=cert.common_name)
+        node2 = self._init_test_node(topology, addresses=["netjson_id2"], label="test2")
+        peer = self._create_device(name="peer", mac_address="00:11:22:33:44:56")
+        peer.management_ip = "10.0.0.4"
+        peer.save(update_fields=["management_ip"])
+        DeviceNode.objects.create(device=peer, node=node2)
+        link = Link(
+            source=node,
+            target=node2,
+            status="up",
+            topology=topology,
+            organization=topology.organization,
+            cost=1,
+        )
+        link.full_clean()
+        link.save()
+        with catch_signal(link_status_changed) as status_handler:
+            with catch_signal(update_topology) as topology_handler:
+                device.deactivate()
+        link.refresh_from_db()
+        self.assertEqual(link.status, "down")
+        status_handler.assert_called_once()
+        topology_handler.assert_called()
+        peer.refresh_from_db()
+        self.assertEqual(peer.management_ip, None)
+
+    def test_delayed_device_cleanup_skips_reactivated_device(self):
+        topology, device, cert = self._create_test_env(parser="netdiff.OpenvpnParser")
+        node = self._init_test_node(topology, common_name=cert.common_name)
+        node2 = self._init_test_node(topology, addresses=["netjson_id2"], label="test2")
+        link = Link(topology=topology, source=node, target=node2, cost=1)
+        link.full_clean()
+        link.save()
+        device.deactivate()
+        device.activate()
+        link.status = "up"
+        link.save()
+        handle_deactivated_device(device.pk)
+        link.refresh_from_db()
+        self.assertEqual(link.status, "up")
+
+    @mock.patch(
+        "openwisp_network_topology.integrations.device.apps.handle_deactivated_device.delay"
+    )
+    def test_device_cleanup_not_queued_after_rollback(self, mocked_delay):
+        _, device, _ = self._create_test_env(parser="netdiff.OpenvpnParser")
+        with self.assertRaisesMessage(ValueError, "rollback"):
+            with transaction.atomic():
+                device.deactivate()
+                raise ValueError("rollback")
+        mocked_delay.assert_not_called()
+
+    def test_create_device_nodes_command_skips_deactivated_device(self):
+        topology, device, cert = self._create_test_env(parser="netdiff.OpenvpnParser")
+        properties = {"common_name": cert.common_name}
+        node = self._create_node(topology=topology, properties=properties)
+        DeviceNode.objects.all().delete()
+        device.deactivate()
+        call_command("create_device_nodes")
+        self.assertEqual(DeviceNode.objects.filter(node=node).count(), 0)
+
+    def test_create_device_nodes_command_skips_disabled_organization(self):
+        topology, device, cert = self._create_test_env(parser="netdiff.OpenvpnParser")
+        properties = {"common_name": cert.common_name}
+        node = self._create_node(topology=topology, properties=properties)
+        DeviceNode.objects.all().delete()
+        device.organization.is_active = False
+        device.organization.save(update_fields=["is_active"])
+        call_command("create_device_nodes")
+        self.assertEqual(DeviceNode.objects.filter(node=node).count(), 0)
+
+    def test_deactivated_device_blocks_topology_writes(self):
+        topology, device, cert = self._create_test_env(parser="netdiff.OpenvpnParser")
+        link = self._create_openvpn_up_link(topology, device, cert)
+        device.deactivate()
+        node = Node.objects.get(pk=link.source_id)
+        original_label = node.label
+        node.label = "changed"
+
+        with self.subTest("node validation"):
+            with self.assertRaises(ValidationError):
+                node.full_clean()
+
+        with self.subTest("node save"):
+            with self.assertRaises(ValidationError):
+                node.save()
+            node.refresh_from_db()
+            self.assertEqual(node.label, original_label)
+
+        link = Link.objects.get(pk=link.pk)
+        link.status = "up"
+
+        with self.subTest("link validation"):
+            with self.assertRaises(ValidationError):
+                link.full_clean()
+
+        with self.subTest("link save"):
+            with self.assertRaises(ValidationError):
+                link.save()
+            link.refresh_from_db()
+            self.assertEqual(link.status, "down")
+
+        device.activate()
+        node = Node.objects.get(pk=node.pk)
+        node.label = "reactivated"
+        node.full_clean()
+        node.save()
+        node.refresh_from_db()
+        self.assertEqual(node.label, "reactivated")
+
+    def test_device_node_direct_save_blocked(self):
+        topology, device, cert = self._create_test_env(parser="netdiff.OpenvpnParser")
+        node = self._init_test_node(topology, common_name=cert.common_name)
+        relation = DeviceNode.objects.get(node=node)
+        relation.save()
+        device.deactivate()
+
+        with self.subTest("update for deactivated device"):
+            relation.refresh_from_db()
+            with self.assertRaises(ValidationError):
+                relation.save()
+
+        with self.subTest("create for deactivated device"):
+            relation.delete()
+            with self.assertRaises(ValidationError):
+                DeviceNode.objects.create(node=node, device=device)
+            self.assertEqual(DeviceNode.objects.filter(node=node).count(), 0)
+
+        DeviceNode.objects.filter(node=node).delete()
+        device.activate()
+        device.organization.is_active = False
+        device.organization.save(update_fields=["is_active"])
+
+        with self.subTest("create for disabled organization"):
+            with self.assertRaises(ValidationError):
+                DeviceNode.objects.create(node=node, device=device)
+            self.assertEqual(DeviceNode.objects.filter(node=node).count(), 0)
+
+    @mock.patch("openwisp_network_topology.base.topology.handle_update_topology.delay")
+    def test_receive_does_not_refresh_deactivated_device_links(self, mocked_delay):
+        topology, device, cert = self._create_test_env(parser="netdiff.OpenvpnParser")
+        link = self._create_openvpn_up_link(topology, device, cert)
+        topology.parser = "netdiff.NetJsonParser"
+        topology.strategy = "receive"
+        topology.expiration_time = 60
+        topology.key = "test"
+        topology.save()
+        data = topology.json()
+        device.deactivate()
+        link.refresh_from_db()
+        original_modified = link.modified
+        topology.receive(data)
+        link.refresh_from_db()
+        self.assertEqual(link.modified, original_modified)
+        mocked_delay.assert_called_once()
+
+    def test_link_patch_rejects_deactivated_endpoint(self):
+        topology, device, cert = self._create_test_env(parser="netdiff.OpenvpnParser")
+        blocked_node = self._init_test_node(topology, common_name=cert.common_name)
+        source = self._create_node(topology=topology, addresses=["10.0.0.2"])
+        target = self._create_node(topology=topology, addresses=["10.0.0.3"])
+        self.link_model = Link
+        link = self._create_link(topology=topology, source=source, target=target)
+        device.deactivate()
+        self.client.force_login(self._create_admin())
+        response = self.client.patch(
+            reverse("link_detail", args=[link.pk]),
+            {"source": str(blocked_node.pk)},
+            content_type="application/json",
+        )
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(
+            response.data["non_field_errors"], [str(DEACTIVATED_DEVICE_ERROR)]
+        )
+        link.refresh_from_db()
+        self.assertEqual(link.source_id, source.pk)
+        self.assertEqual(link.target_id, target.pk)
+
+    def test_device_cleanup_skips_activation_before_link_write(self):
+        topology, device, cert = self._create_test_env(parser="netdiff.OpenvpnParser")
+        link = self._create_openvpn_up_link(topology, device, cert)
+        device.deactivate()
+        Link.objects.filter(pk=link.pk).update(status="up")
+
+        def activate_before_write():
+            device.activate()
+            return now()
+
+        with mock.patch(
+            "openwisp_network_topology.base.link.now",
+            side_effect=activate_before_write,
+        ), catch_signal(link_status_changed) as handler:
+            handle_deactivated_device(device.pk)
+        link.refresh_from_db()
+        self.assertEqual(link.status, "up")
+        handler.assert_not_called()
+
+    def test_device_node_create_rejects_cached_eligible_device(self):
+        topology, device, cert = self._create_test_env(parser="netdiff.OpenvpnParser")
+        node = self._create_node(topology=topology)
+        self.assertEqual(device.organization.is_active, True)
+        Device.objects.get(pk=device.pk).deactivate()
+        relation = DeviceNode(device=device, node=node)
+        with self.assertRaises(ValidationError):
+            relation.save()
+        self.assertEqual(DeviceNode.objects.filter(node=node).count(), 0)
+
+    def test_device_node_create_rejects_cached_active_organization(self):
+        topology, device, cert = self._create_test_env(parser="netdiff.OpenvpnParser")
+        node = self._create_node(topology=topology)
+        self.assertEqual(device.organization.is_active, True)
+        Organization.objects.filter(pk=device.organization_id).update(is_active=False)
+        relation = DeviceNode(device=device, node=node)
+        with self.assertRaises(ValidationError):
+            relation.save()
+        self.assertEqual(DeviceNode.objects.filter(node=node).count(), 0)
+
+    def test_link_write_rejects_cached_active_device(self):
+        topology, device, cert = self._create_test_env(parser="netdiff.OpenvpnParser")
+        bound_node = self._init_test_node(topology, common_name=cert.common_name)
+        bound_node = (
+            Node.get_queryset(Node.objects.all()).defer(None).get(pk=bound_node.pk)
+        )
+        source = self._create_node(topology=topology, addresses=["10.0.0.2"])
+        target = self._create_node(topology=topology, addresses=["10.0.0.3"])
+        self.link_model = Link
+        existing_link = self._create_link(
+            topology=topology, source=source, target=target
+        )
+        Device.objects.get(pk=device.pk).deactivate()
+
+        with self.subTest("create with cached endpoint"):
+            new_link = Link(topology=topology, source=bound_node, target=target, cost=1)
+            with self.assertRaises(ValidationError):
+                new_link.save()
+            self.assertEqual(Link.objects.filter(pk=new_link.pk).count(), 0)
+
+        with self.subTest("replace endpoint with cached node"):
+            existing_link.source = bound_node
+            with self.assertRaises(ValidationError):
+                existing_link.save()
+            existing_link.refresh_from_db()
+            self.assertEqual(existing_link.source_id, source.pk)
+
+    def test_shared_device_node_write_rejects_disabled_device_organization(self):
+        organization = self._create_org(name="device-organization")
+        topology = self._create_topology(organization=None)
+        node = self._init_test_node(topology)
+        device = self._create_device(organization=organization)
+        DeviceNode.objects.create(device=device, node=node)
+        self.assertEqual(node.organization_id, None)
+
+        Organization.objects.filter(pk=organization.pk).update(is_active=False)
+        node.label = "changed"
+        with self.assertRaisesMessage(
+            ValidationError, str(DISABLED_ORGANIZATION_ERROR)
+        ):
+            node.save()
+
+        node.refresh_from_db()
+        self.assertEqual(node.label, "test")
+
+    def test_deactivated_device_cleanup_logs_completion(self):
+        device = self._create_device()
+        Device.objects.filter(pk=device.pk).update(_is_deactivated=True)
+
+        with mock.patch.object(DeviceNode, "mark_device_links_down") as mocked_cleanup:
+            with mock.patch(
+                "openwisp_network_topology.integrations.device.tasks.logger.info"
+            ) as mocked_log:
+                handle_deactivated_device(device.pk)
+
+        mocked_cleanup.assert_called_once_with(device.pk)
+        mocked_log.assert_called_once_with(
+            "Completed topology cleanup for deactivated device %s", device.pk
+        )
 
 
 class TestMonitoringIntegration(Base, TransactionTestCase):

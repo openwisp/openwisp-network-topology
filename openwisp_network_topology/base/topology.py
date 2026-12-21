@@ -1,10 +1,12 @@
 import json
+import logging
 from collections import OrderedDict
 from datetime import datetime, timedelta
 
 import swapper
 from django.core.exceptions import ValidationError
 from django.db import models
+from django.db.models import Q
 from django.db.models.signals import post_save
 from django.dispatch import receiver
 from django.urls import reverse
@@ -22,7 +24,9 @@ from ..contextmanagers import log_failure
 from ..settings import PARSERS, TIMEOUT
 from ..signals import update_topology
 from ..tasks import handle_update_topology
-from ..utils import print_info
+from ..utils import is_write_blocked, print_info, validate_organization_write
+
+logger = logging.getLogger(__name__)
 
 STRATEGIES = (("fetch", _("FETCH")), ("receive", _("RECEIVE")))
 
@@ -90,6 +94,7 @@ class AbstractTopology(ShareableOrgMixin, TimeStampedEditableModel):
         return reverse("topology_detail", args=[self.pk])
 
     def clean(self):
+        validate_organization_write(self)
         if self.strategy == "fetch" and not self.url:
             raise ValidationError(
                 {"url": [_("an url must be specified when using FETCH strategy")]}
@@ -232,8 +237,11 @@ class AbstractTopology(ShareableOrgMixin, TimeStampedEditableModel):
                 properties=link_dict["properties"],
                 topology=self,
             )
-            link.full_clean()
-            link.save()
+            # A disabled endpoint must not stop updates for active organizations
+            # sharing this topology.
+            with log_failure("add", link):
+                link.full_clean()
+                link.save()
 
     def _update_node_properties(self, node, node_dict, section):
         changed = False
@@ -310,6 +318,9 @@ class AbstractTopology(ShareableOrgMixin, TimeStampedEditableModel):
         Removed nodes are not deleted or modified
         Links are not deleted straightaway but set as "down"
         """
+        if is_write_blocked(self):
+            logger.info("Skipped update of topology %s: organization disabled", self.pk)
+            return
         diff = self.diff(data)
         handle_update_topology.delay(self.pk, diff)
 
@@ -317,6 +328,16 @@ class AbstractTopology(ShareableOrgMixin, TimeStampedEditableModel):
         """
         Saves the snapshot of topology
         """
+        if (
+            is_write_blocked(self)
+            or type(self)
+            .objects.filter(pk=self.pk, organization__is_active=False)
+            .exists()
+        ):
+            logger.info(
+                "Skipped snapshot of topology %s: organization disabled", self.pk
+            )
+            return
         Snapshot = self.snapshot_model
         date = datetime.now().date()
         options = dict(topology=self, date=date)
@@ -326,6 +347,14 @@ class AbstractTopology(ShareableOrgMixin, TimeStampedEditableModel):
         except Snapshot.DoesNotExist:
             s = Snapshot(**options)
         s.data = self.json()
+        # Rendering a large graph can outlast organization disablement.
+        # Check again before writing; this does not establish a lifecycle lock.
+        if (
+            type(self)
+            .objects.filter(pk=self.pk, organization__is_active=False)
+            .exists()
+        ):
+            return
         s.save()
 
     def link_status_changed(self, link, status):
@@ -356,6 +385,11 @@ class AbstractTopology(ShareableOrgMixin, TimeStampedEditableModel):
         expiration_time > 0 means:
           "if a link is missing, wait expiration_time seconds before marking it as down"
         """
+        if is_write_blocked(self):
+            logger.info(
+                "Skipped receive of topology %s: organization disabled", self.pk
+            )
+            return
         if self.expiration_time > 0:
             data = self.get_topology_data(data)
             Link = self.link_model
@@ -365,7 +399,10 @@ class AbstractTopology(ShareableOrgMixin, TimeStampedEditableModel):
                 link = Link.get_from_nodes(
                     link_dict["source"], link_dict["target"], topology=self
                 )
-                if link:
+                if link and not any(
+                    is_write_blocked(obj)
+                    for obj in (link, link.topology, link.source, link.target)
+                ):
                     link.save()
         self.update(data)
 
@@ -376,10 +413,14 @@ class AbstractTopology(ShareableOrgMixin, TimeStampedEditableModel):
         - logs failures
         - calls delete_expired_links()
         """
-        queryset = cls.objects.filter(published=True, strategy="fetch")
+        queryset = (
+            cls.objects.filter(published=True, strategy="fetch")
+            .filter(Q(organization__is_active=True) | Q(organization__isnull=True))
+            .select_related("organization")
+        )
         if label:
             queryset = queryset.filter(label__icontains=label)
-        for topology in queryset:
+        for topology in queryset.iterator():
             print_info("Updating topology {0}".format(topology))
             with log_failure("update", topology):
                 topology.update()
@@ -392,13 +433,21 @@ class AbstractTopology(ShareableOrgMixin, TimeStampedEditableModel):
         - save snapshots of topoogies
         - logs failures
         """
-        queryset = cls.objects.filter(published=True)
+        queryset = (
+            cls.objects.filter(published=True)
+            .filter(Q(organization__is_active=True) | Q(organization__isnull=True))
+            .select_related("organization")
+        )
         if label:
             queryset = queryset.filter(label__icontains=label)
-        for topology in queryset:
+        for topology in queryset.iterator():
             print_info("Saving topology {0}".format(topology))
             with log_failure("save_snapshot", topology):
                 topology.save_snapshot()
+
+    def save(self, *args, **kwargs):
+        validate_organization_write(self)
+        super().save(*args, **kwargs)
 
 
 @receiver(post_save, sender=swapper.get_model_name("topology", "Topology"))
