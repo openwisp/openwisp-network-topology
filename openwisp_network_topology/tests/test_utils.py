@@ -3,14 +3,20 @@ import sys
 from contextlib import contextmanager
 from datetime import timedelta
 from io import StringIO
+from types import ModuleType, SimpleNamespace
+from uuid import UUID
 
 import responses
 import swapper
 from django.core.management import call_command
-from django.test import TestCase
+from django.http import HttpResponse
+from django.test import SimpleTestCase, TestCase, override_settings
+from django.urls import include, path, resolve, reverse
 from django.utils.timezone import now
 
 from .. import settings as app_settings
+from ..api import views as api_views
+from ..utils import get_api_urls
 from .utils import CreateGraphObjectsMixin, CreateOrgMixin, LoadMixin
 
 Organization = swapper.load_model("openwisp_users", "Organization")
@@ -18,6 +24,67 @@ Link = swapper.load_model("topology", "Link")
 Node = swapper.load_model("topology", "Node")
 Snapshot = swapper.load_model("topology", "Snapshot")
 Topology = swapper.load_model("topology", "Topology")
+
+
+class TestApiUrls(SimpleTestCase):
+    def test_empty_views_module(self):
+        defaults = get_api_urls(api_views)
+        patterns = get_api_urls(SimpleNamespace())
+        self.assertEqual(len(patterns), len(defaults))
+        for pattern, default in zip(patterns, defaults):
+            with self.subTest(view=default.name):
+                self.assertIs(pattern.callback, default.callback)
+                self.assertEqual(pattern.name, default.name)
+                self.assertEqual(str(pattern.pattern), str(default.pattern))
+
+    @override_settings(MIDDLEWARE=[])
+    def test_partial_views_module(self):
+        def custom_view(request, **kwargs):
+            return HttpResponse("custom topology view")
+
+        defaults = get_api_urls(api_views)
+        pk = UUID("12345678-1234-4234-8234-123456789abc")
+        for override in defaults:
+            with self.subTest(view=override.name):
+                views = SimpleNamespace(**{override.name: custom_view})
+                patterns = get_api_urls(views)
+                self.assertEqual(len(patterns), len(defaults))
+                urlconf = ModuleType("partial_api_urls")
+                urlconf.urlpatterns = [path("api/v1/", include((patterns, "topology")))]
+                with self.settings(ROOT_URLCONF=urlconf):
+                    for pattern, default in zip(patterns, defaults):
+                        expected = (
+                            custom_view
+                            if default.name == override.name
+                            else default.callback
+                        )
+                        self.assertEqual(pattern.name, default.name)
+                        self.assertEqual(str(pattern.pattern), str(default.pattern))
+                        kwargs = (
+                            {"pk": pk} if "pk" in default.pattern.converters else {}
+                        )
+                        url = reverse(f"topology:{default.name}", kwargs=kwargs)
+                        match = resolve(url)
+                        self.assertIs(match.func, expected)
+                        self.assertEqual(match.kwargs, kwargs)
+                        if default.name == override.name:
+                            self.assertContains(
+                                self.client.get(url), "custom topology view"
+                            )
+
+    def test_complete_views_module(self):
+        def custom_view(request, **kwargs):
+            return HttpResponse()
+
+        defaults = get_api_urls(api_views)
+        views = SimpleNamespace(**{pattern.name: custom_view for pattern in defaults})
+        patterns = get_api_urls(views)
+        self.assertEqual(len(patterns), len(defaults))
+        for pattern, default in zip(patterns, defaults):
+            with self.subTest(view=default.name):
+                self.assertIs(pattern.callback, custom_view)
+                self.assertEqual(pattern.name, default.name)
+                self.assertEqual(str(pattern.pattern), str(default.pattern))
 
 
 @contextmanager

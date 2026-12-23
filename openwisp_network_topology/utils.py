@@ -33,39 +33,44 @@ def get_object_or_404(model, pk, **kwargs):
 
 def get_api_urls(views_module):
     """
-    used by third party apps to reduce boilerplate
+    Build API routes, using standard callbacks for views omitted by custom modules.
     """
+    from .api import views
+
+    def get_view(name):
+        return getattr(views_module, name, getattr(views, name))
+
     urls = [
         path(
             "network-topology/topology/",
-            views_module.network_collection,
+            get_view("network_collection"),
             name="network_collection",
         ),
         path(
             "network-topology/topology/<uuid:pk>/",
-            views_module.network_graph,
+            get_view("network_graph"),
             name="network_graph",
         ),
         path(
             "network-topology/topology/<uuid:pk>/history/",
-            views_module.network_graph_history,
+            get_view("network_graph_history"),
             name="network_graph_history",
         ),
         path(
             "network-topology/topology/<uuid:pk>/receive/",
-            views_module.receive_topology,
+            get_view("receive_topology"),
             name="receive_topology",
         ),
-        path("network-topology/node/", views_module.node_list, name="node_list"),
+        path("network-topology/node/", get_view("node_list"), name="node_list"),
         path(
             "network-topology/node/<uuid:pk>/",
-            views_module.node_detail,
+            get_view("node_detail"),
             name="node_detail",
         ),
-        path("network-topology/link/", views_module.link_list, name="link_list"),
+        path("network-topology/link/", get_view("link_list"), name="link_list"),
         path(
             "network-topology/link/<uuid:pk>/",
-            views_module.link_detail,
+            get_view("link_detail"),
             name="link_detail",
         ),
     ]
