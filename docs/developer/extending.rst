@@ -343,6 +343,11 @@ must match) inside your app, which contains the following:
 
     urlpatterns = get_api_urls(views)
 
+When using a custom views module, define only the callbacks you want to
+override. For example, a module containing only ``network_graph`` uses
+that callback for the topology detail route and the standard API views for
+all other routes. Existing URL paths, names and namespaces are preserved.
+
 13. Extending Management Commands
 ---------------------------------
 
