@@ -11,6 +11,7 @@ def get_model(apps, app_name, model):
     return apps.get_model(model_label, model)
 
 
+# TODO: Remove in 1.4. Retained only for backward-compatible pre-squash migrations.
 def migrate_addresses(apps, schema_editor):
     Node = get_model(apps, "topology", "Node")
     for node in Node.objects.iterator():
@@ -22,6 +23,7 @@ def migrate_addresses(apps, schema_editor):
         node.save()
 
 
+# TODO: Remove in 1.4. Retained only for backward-compatible pre-squash migrations.
 def migrate_openvpn_ids_0012(apps, schema_editor):
     Node = get_model(apps, "topology", "Node")
     queryset = Node.objects.filter(topology__parser="netdiff.OpenvpnParser")
@@ -41,6 +43,7 @@ def migrate_openvpn_ids_0012(apps, schema_editor):
         node.save()
 
 
+# TODO: Remove in 1.4. Retained only for backward-compatible pre-squash migrations.
 def fix_link_properties(apps, schema_editor):
     Link = get_model(apps, "topology", "Link")
     for link in Link.objects.all():
@@ -53,3 +56,39 @@ def create_default_permissions(apps, schema_editor):
         app_config.models_module = True
         create_permissions(app_config, apps=apps, verbosity=0)
         app_config.models_module = None
+
+
+def assign_permissions_to_groups(apps, schema_editor):
+    create_default_permissions(apps, schema_editor)
+
+    Group = apps.get_model("openwisp_users", "Group")
+    try:
+        admin = Group.objects.get(name="Administrator")
+        operator = Group.objects.get(name="Operator")
+    # consider failures custom cases
+    # that do not have to be dealt with
+    except Group.DoesNotExist:
+        return
+
+    Permission = apps.get_model("auth", "Permission")
+    manage_operations = ("add", "change", "delete", "view")
+    operator_codenames = {
+        f"{operation}_{model}"
+        for model in ("link", "node")
+        for operation in manage_operations
+    } | {"view_topology"}
+    admin_codenames = operator_codenames | {
+        f"{operation}_topology" for operation in ("add", "change", "delete")
+    }
+
+    admin_perms = list(
+        Permission.objects.filter(
+            content_type__app_label="topology",
+            codename__in=admin_codenames,
+        )
+    )
+    operator_perms = [
+        perm for perm in admin_perms if perm.codename in operator_codenames
+    ]
+    operator.permissions.add(*operator_perms)
+    admin.permissions.add(*admin_perms)
