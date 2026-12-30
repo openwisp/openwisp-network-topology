@@ -146,7 +146,7 @@ class TestUtils(CreateGraphObjectsMixin, CreateOrgMixin, LoadMixin, TestCase):
             ) as mocked_logger:
                 self.topology_model.update_all()
         self.assertIn("Updating topology", stdout.getvalue())
-        self.assertNotIn("Failed to", stdout.getvalue())
+        self.assertIn(f"Failed to update {t}:", stdout.getvalue())
         self.assertEqual(stderr.getvalue(), "")
         mocked_logger.assert_not_called()
         t.refresh_from_db()

@@ -123,8 +123,7 @@ class AbstractTopology(ShareableOrgMixin, TimeStampedEditableModel):
     def snapshot_model(self):
         return self.snapshot_set.model
 
-    def _notify(self, level, verb, message, description=""):
-        verb = str(verb)
+    def _notify(self, level, message, description=""):
         message = str(message)
 
         def _send():
@@ -134,7 +133,6 @@ class AbstractTopology(ShareableOrgMixin, TimeStampedEditableModel):
                     target=self,
                     action_object=self,
                     type="generic_message",
-                    verb=verb,
                     message=message,
                     description=description,
                     level=level,
@@ -154,7 +152,7 @@ class AbstractTopology(ShareableOrgMixin, TimeStampedEditableModel):
                         "(ensure it is added to INSTALLED_APPS); "
                         "notification for topology %s (%s) was not sent.%s",
                         self.pk,
-                        verb,
+                        level,
                         detail,
                     )
 
@@ -167,7 +165,8 @@ class AbstractTopology(ShareableOrgMixin, TimeStampedEditableModel):
 
     def _format_error_description(self, error_msg):
         return self._escape_notification_text(
-            _("The topology URL could not be parsed: %(error)s") % {"error": error_msg}
+            _("Could not fetch or parse the topology data: %(error)s")
+            % {"error": error_msg}
         )
 
     def _format_target_link(self):
@@ -191,7 +190,6 @@ class AbstractTopology(ShareableOrgMixin, TimeStampedEditableModel):
             self.parsing_error = error_msg
             self._notify(
                 "error",
-                _("encountered a parsing error"),
                 str(
                     _("Unable to fetch or parse topology data for %(link)s.")
                     % {"link": self._format_target_link()}
@@ -254,7 +252,6 @@ class AbstractTopology(ShareableOrgMixin, TimeStampedEditableModel):
             self.parsing_error = ""
             self._notify(
                 "info",
-                _("resolved a parsing error"),
                 str(
                     _("Topology data for %(link)s is available again.")
                     % {"link": self._format_target_link()}
@@ -262,6 +259,29 @@ class AbstractTopology(ShareableOrgMixin, TimeStampedEditableModel):
                 str(_("The previous topology parsing error has been resolved.")),
             )
         return latest
+
+    @classmethod
+    def from_db(cls, db, field_names, values, **kwargs):
+        instance = super().from_db(db, field_names, values, **kwargs)
+        instance._loaded_fetch_config = {
+            field: values[field_names.index(field)]
+            for field in ("url", "parser", "strategy")
+            if field in field_names
+        }
+        return instance
+
+    def refresh_from_db(self, using=None, fields=None, **kwargs):
+        super().refresh_from_db(using=using, fields=fields, **kwargs)
+        loaded = getattr(self, "_loaded_fetch_config", {})
+        deferred = self.get_deferred_fields()
+        refreshed = (
+            {"url", "parser", "strategy"}
+            if fields is None
+            else {"url", "parser", "strategy"} & set(fields)
+        ) - deferred
+        for field in refreshed:
+            loaded[field] = getattr(self, field)
+        self._loaded_fetch_config = loaded
 
     def save(
         self,
@@ -273,50 +293,44 @@ class AbstractTopology(ShareableOrgMixin, TimeStampedEditableModel):
         if self._state.adding or force_insert:
             if self.strategy != "fetch":
                 self.parsing_error = ""
-            return super().save(
+            super().save(
                 force_insert=force_insert,
                 force_update=force_update,
                 using=using,
                 update_fields=update_fields,
             )
-        deferred_fields = self.get_deferred_fields()
+            deferred = self.get_deferred_fields()
+            self._loaded_fetch_config = {
+                field: getattr(self, field)
+                for field in ("url", "parser", "strategy")
+                if field not in deferred
+            }
+            return
+        deferred = self.get_deferred_fields()
         written = {"url", "parser", "strategy"}
         if update_fields is not None:
-            update_fields = set(update_fields)
-            written &= update_fields
+            written &= set(update_fields)
         else:
-            written -= deferred_fields
-        qs = type(self).objects.using(using).filter(pk=self.pk)
-        if written:
-            current = qs.values(*written).first()
-            exists = current is not None
-        else:
-            current = None
-            exists = update_fields is None and qs.exists()
-        config_changed = current is not None and any(
-            current[field] != getattr(self, field) for field in written
+            written -= deferred
+        loaded = getattr(self, "_loaded_fetch_config", {})
+        config_changed = any(
+            field not in loaded or loaded[field] != getattr(self, field)
+            for field in written
         )
-        if update_fields is None and exists:
-            fields = [
-                field.name
-                for field in self._meta.concrete_fields
-                if not field.primary_key
-                and field.name != "parsing_error"
-                and field.attname not in deferred_fields
-            ]
-            if config_changed:
-                self.parsing_error = ""
-                fields.append("parsing_error")
-            update_fields = fields
-        elif config_changed:
+        if config_changed:
             self.parsing_error = ""
-            update_fields = update_fields | {"parsing_error"}
+            if update_fields is not None:
+                update_fields = set(update_fields) | {"parsing_error"}
         super().save(
             force_insert=force_insert,
             force_update=force_update,
             using=using,
             update_fields=update_fields,
         )
+        if not hasattr(self, "_loaded_fetch_config"):
+            self._loaded_fetch_config = {}
+        for field in written:
+            self._loaded_fetch_config[field] = getattr(self, field)
 
     def diff(self, data=None):
         """shortcut to netdiff.diff"""
@@ -570,8 +584,8 @@ class AbstractTopology(ShareableOrgMixin, TimeStampedEditableModel):
             with log_failure("update", topology):
                 try:
                     topology.update()
-                except NetdiffException:
-                    pass
+                except NetdiffException as e:
+                    print_info(f"Failed to update {topology}: {e}")
         cls().link_model.delete_expired_links()
         cls().node_model.delete_expired_nodes()
 

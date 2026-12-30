@@ -147,9 +147,12 @@ Upgrading Standalone Deployments
 --------------------------------
 
 If you are upgrading an existing standalone deployment, ensure
-``"openwisp_notifications"`` is added to ``INSTALLED_APPS`` in your
-``settings.py``, include ``openwisp_notifications.urls`` in your root
-``urls.py``:
+``"openwisp_notifications"`` is added before
+``"openwisp_utils.admin_theme"`` in ``INSTALLED_APPS`` in your
+``settings.py``, add
+``"openwisp_notifications.context_processors.notification_api_settings"``
+to the ``context_processors`` list in ``TEMPLATES``, and include
+``openwisp_notifications.urls`` in your root ``urls.py``:
 
 .. code-block:: python
 

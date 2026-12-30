@@ -1,5 +1,6 @@
 import json
 import logging
+import sys
 from datetime import timedelta
 from unittest.mock import patch
 
@@ -8,6 +9,7 @@ import responses
 import swapper
 from django.core.exceptions import ValidationError
 from django.db import transaction
+from django.db.models.signals import post_save
 from django.test import TestCase
 from django.urls import reverse
 from freezegun import freeze_time
@@ -654,6 +656,7 @@ class TestParsingError(
             self._assert_notifications(
                 "error",
                 "Unable to fetch or parse topology data for",
+                "Could not fetch or parse the topology data: "
                 "Expecting HTTP 200 ok, got 404",
             )
 
@@ -1032,10 +1035,13 @@ class TestParsingError(
                 instance.save()
 
         with self.subTest("deferred protocol stays deferred and preserves state"):
+            self.topology_model.objects.filter(pk=self.topology.pk).update(
+                parsing_error=error
+            )
             t = self.topology_model.objects.defer("protocol").get(pk=self.topology.pk)
             self.assertIn("protocol", t.get_deferred_fields())
             self.topology_model.objects.filter(pk=self.topology.pk).update(
-                protocol="BABEL", parsing_error=error
+                protocol="BABEL"
             )
             t.label = "deferred protocol label"
             save(t)
@@ -1306,46 +1312,83 @@ class TestParsingError(
         self.assertEqual(stdout.getvalue(), "")
         self.assertEqual(stderr.getvalue(), "")
 
-    def test_stale_full_save_preserves_concurrent_parsing_error_state(self):
+    def test_full_save_preserves_parsing_error_and_tracks_config(self):
         error = "Expecting HTTP 200 ok, got 404"
+        received = []
 
-        def reset(parsing_error=""):
-            self.topology_model.objects.filter(pk=self.topology.pk).update(
-                url=self.topology.url, parsing_error=parsing_error
-            )
+        def record_update_fields(sender, instance, update_fields=None, **kwargs):
+            received.append(update_fields)
 
-        with self.subTest("stale healthy full save preserves concurrent error"):
-            reset()
-            stale = self.topology_model.objects.get(pk=self.topology.pk)
-            self.topology_model.objects.filter(pk=self.topology.pk).update(
-                parsing_error=error
-            )
-            stale.label = "stale label"
-            stale.save()
-            stale.refresh_from_db()
-            self.assertEqual(stale.parsing_error, error)
+        post_save.connect(record_update_fields, sender=self.topology_model)
+        self.addCleanup(
+            post_save.disconnect,
+            sender=self.topology_model,
+            receiver=record_update_fields,
+        )
 
-        with self.subTest("stale failing full save preserves concurrent recovery"):
-            reset(parsing_error=error)
-            stale = self.topology_model.objects.get(pk=self.topology.pk)
-            self.topology_model.objects.filter(pk=self.topology.pk).update(
-                parsing_error=""
-            )
-            stale.label = "recovered elsewhere"
-            stale.save()
-            stale.refresh_from_db()
-            self.assertEqual(stale.parsing_error, "")
-
-        with self.subTest("stale healthy full save clears error on url change"):
-            reset()
-            stale = self.topology_model.objects.get(pk=self.topology.pk)
+        with self.subTest("plain save runs one query and preserves error"):
             self.topology_model.objects.filter(pk=self.topology.pk).update(
                 parsing_error=error
             )
-            stale.url = "http://127.0.0.1:9091"
-            stale.save()
-            stale.refresh_from_db()
-            self.assertEqual(stale.parsing_error, "")
+            t = self.topology_model.objects.get(pk=self.topology.pk)
+            t.label = "renamed"
+            with patch.object(self.topology_model, "json", return_value="{}"):
+                with self.assertNumQueries(1):
+                    t.save()
+            self.assertEqual(received, [None])
+            t.refresh_from_db()
+            self.assertEqual(t.parsing_error, error)
+
+        with self.subTest("explicit parsing_error is persisted"):
+            t = self.topology_model.objects.get(pk=self.topology.pk)
+            t.parsing_error = "custom error"
+            with patch.object(self.topology_model, "json", return_value="{}"):
+                with self.assertNumQueries(1):
+                    t.save()
+            t.refresh_from_db()
+            self.assertEqual(t.parsing_error, "custom error")
+
+        with self.subTest("refresh_from_db updates tracked fetch config"):
+            self.topology_model.objects.filter(pk=self.topology.pk).update(
+                url=self.topology.url, parsing_error=error
+            )
+            t = self.topology_model.objects.get(pk=self.topology.pk)
+            new_url = "http://127.0.0.1:9091"
+            self.topology_model.objects.filter(pk=self.topology.pk).update(url=new_url)
+            t.refresh_from_db()
+            t.label = "refreshed label"
+            with patch.object(self.topology_model, "json", return_value="{}"):
+                t.save()
+            t.refresh_from_db()
+            self.assertEqual(t.url, new_url)
+            self.assertEqual(t.parsing_error, error)
+
+        if hasattr(self.topology_model.objects, "fetch_mode"):
+            from django.core.exceptions import FieldFetchBlocked
+            from django.db.models import FETCH_RAISE
+
+            with self.subTest("from_db forwards fetch_mode"):
+                t = (
+                    self.topology_model.objects.defer("parser")
+                    .fetch_mode(FETCH_RAISE)
+                    .get(pk=self.topology.pk)
+                )
+                with self.assertRaises(FieldFetchBlocked):
+                    _ = t.parser
+
+    @capture_any_output()
+    @responses.activate
+    def test_update_all_prints_netdiff_failure(self, stdout, stderr):
+        self.topology.parser = "netdiff.NetJsonParser"
+        self.topology.save()
+        responses.add(responses.GET, self.topology.url, status=404)
+        with patch.object(sys, "argv", ["update_topology"]):
+            with self.captureOnCommitCallbacks(execute=True):
+                self.topology_model.update_all()
+        self.assertIn(f"Failed to update {self.topology}:", stdout.getvalue())
+        self.assertEqual(stderr.getvalue(), "")
+        self.topology.refresh_from_db()
+        self.assertEqual(self.topology.parsing_error, "Expecting HTTP 200 ok, got 404")
 
     @capture_any_output()
     @responses.activate

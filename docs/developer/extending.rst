@@ -63,6 +63,8 @@ been removed:
 
     INSTALLED_APPS = [
         # ... other apps ...
+        # notifications
+        "openwisp_notifications",
         "openwisp_utils.admin_theme",
         # all-auth
         "django.contrib.sites",
@@ -75,8 +77,6 @@ been removed:
         "openwisp_controller.config",
         "reversion",
         "sortedm2m",
-        # notifications
-        "openwisp_notifications",
         # network topology
         # 'sample_network_topology' <-- uncomment and replace with your app-name here
         # (optional) required only if you need to extend the integration app
@@ -90,11 +90,15 @@ been removed:
 
 .. note::
 
-    ``openwisp_notifications`` is required in ``INSTALLED_APPS`` (with
-    ``path("", include("openwisp_notifications.urls"))`` registered in
-    your root ``urls.py``) to deliver topology URL parsing error
-    notifications. Existing standalone deployments upgrading to this
-    version should add ``"openwisp_notifications"`` to ``INSTALLED_APPS``,
+    ``openwisp_notifications`` is required in ``INSTALLED_APPS`` to
+    deliver topology URL parsing error notifications. It must be listed
+    before ``openwisp_utils.admin_theme`` in ``INSTALLED_APPS``, and
+    ``"openwisp_notifications.context_processors.notification_api_settings"``
+    must be added to the ``context_processors`` list in ``TEMPLATES``.
+    ``path("", include("openwisp_notifications.urls"))`` must also be
+    registered in your root ``urls.py``. Existing standalone deployments
+    upgrading to this version should add ``"openwisp_notifications"``
+    before ``"openwisp_utils.admin_theme"``, add the context processor,
     include ``openwisp_notifications.urls`` in ``urlpatterns``, generate a
     migration for their custom topology app with ``python manage.py
     makemigrations <custom_app>``, and then run ``python manage.py
@@ -159,6 +163,7 @@ Add ``openwisp_utils.loaders.DependencyLoader`` to ``TEMPLATES`` in your
                     "django.template.context_processors.request",
                     "django.contrib.auth.context_processors.auth",
                     "django.contrib.messages.context_processors.messages",
+                    "openwisp_notifications.context_processors.notification_api_settings",
                 ],
             },
         }
