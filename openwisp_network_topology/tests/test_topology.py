@@ -966,6 +966,8 @@ class TestParsingError(
                 with self.captureOnCommitCallbacks(execute=True):
                     with self.assertRaises(NetdiffException):
                         self.topology.update()
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertEqual(stderr.getvalue(), "")
 
     @capture_any_output()
     @responses.activate
