@@ -954,6 +954,21 @@ class TestParsingError(
 
     @capture_any_output()
     @responses.activate
+    def test_missing_notification_receiver_is_logged(self, stdout, stderr):
+        responses.add(responses.GET, self.topology.url, status=404)
+        self.addCleanup(logging.disable, logging.root.manager.disable)
+        logging.disable(logging.NOTSET)
+        # An empty result represents a signal with no installed receiver.
+        with patch(
+            "openwisp_network_topology.base.topology.notify.send", return_value=[]
+        ):
+            with self.assertLogs("openwisp_network_topology.base.topology", "WARNING"):
+                with self.captureOnCommitCallbacks(execute=True):
+                    with self.assertRaises(NetdiffException):
+                        self.topology.update()
+
+    @capture_any_output()
+    @responses.activate
     def test_receive_and_explicit_data_do_not_track_errors(self, stdout, stderr):
         invalid = '{"type": "NetworkGraph"}'
 

@@ -142,3 +142,21 @@ Alternatively you can install the latest development version from Git:
 .. code-block:: shell
 
     pip install -e git+https://github.com/openwisp/openwisp-network-topology#egg=openwisp_network-topology
+
+Upgrading Standalone Deployments
+--------------------------------
+
+If you are upgrading an existing standalone deployment, ensure
+``"openwisp_notifications"`` is added to ``INSTALLED_APPS`` in your
+``settings.py``, include ``openwisp_notifications.urls`` in your root
+``urls.py``:
+
+.. code-block:: python
+
+    path("", include("openwisp_notifications.urls")),
+
+and run database migrations:
+
+.. code-block:: shell
+
+    python manage.py migrate

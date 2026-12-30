@@ -75,6 +75,8 @@ been removed:
         "openwisp_controller.config",
         "reversion",
         "sortedm2m",
+        # notifications
+        "openwisp_notifications",
         # network topology
         # 'sample_network_topology' <-- uncomment and replace with your app-name here
         # (optional) required only if you need to extend the integration app
@@ -85,6 +87,16 @@ been removed:
         # rest framework
         "rest_framework",
     ]
+
+.. note::
+
+    ``openwisp_notifications`` is required in ``INSTALLED_APPS`` (with
+    ``path("", include("openwisp_notifications.urls"))`` registered in
+    your root ``urls.py``) to deliver topology URL parsing error
+    notifications. Existing standalone deployments upgrading to this
+    version should add ``"openwisp_notifications"`` to ``INSTALLED_APPS``,
+    include ``openwisp_notifications.urls`` in ``urlpatterns``, and run
+    ``python manage.py migrate``.
 
 For more information about how to work with django projects and django
 apps, please refer to the `django documentation
@@ -320,6 +332,7 @@ Please read and replicate according to your project needs:
         # Add visualizer views in urls.py
         # path('topology/', include(get_visualizer_urls(views))),
         path("", include("openwisp_network_topology.urls")),
+        path("", include("openwisp_notifications.urls")),
         path("admin/", admin.site.urls),
     ]
 

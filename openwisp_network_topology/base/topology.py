@@ -129,7 +129,7 @@ class AbstractTopology(ShareableOrgMixin, TimeStampedEditableModel):
 
         def _send():
             try:
-                notify.send(
+                responses = notify.send(
                     sender=self,
                     target=self,
                     action_object=self,
@@ -144,6 +144,19 @@ class AbstractTopology(ShareableOrgMixin, TimeStampedEditableModel):
                     "Failed to send parsing error notification for topology %s",
                     self.pk,
                 )
+            else:
+                if not responses:
+                    detail = (
+                        f" Error: {self.parsing_error}" if self.parsing_error else ""
+                    )
+                    logger.warning(
+                        'No receiver connected for "openwisp_notifications" '
+                        "(ensure it is added to INSTALLED_APPS); "
+                        "notification for topology %s (%s) was not sent.%s",
+                        self.pk,
+                        verb,
+                        detail,
+                    )
 
         transaction.on_commit(_send)
 
