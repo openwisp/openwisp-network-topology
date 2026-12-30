@@ -155,8 +155,13 @@ If you are upgrading an existing standalone deployment, ensure
 
     path("", include("openwisp_notifications.urls")),
 
-and run database migrations:
+If your project extends ``AbstractTopology`` with a custom swappable app,
+generate a migration for your custom app before running ``migrate``:
 
 .. code-block:: shell
 
+    python manage.py makemigrations <custom_app>
     python manage.py migrate
+
+If you use the default ``openwisp_network_topology`` app directly, run
+``python manage.py migrate`` to apply the bundled migrations.

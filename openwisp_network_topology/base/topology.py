@@ -149,7 +149,7 @@ class AbstractTopology(ShareableOrgMixin, TimeStampedEditableModel):
                     detail = (
                         f" Error: {self.parsing_error}" if self.parsing_error else ""
                     )
-                    logger.warning(
+                    logger.error(
                         'No receiver connected for "openwisp_notifications" '
                         "(ensure it is added to INSTALLED_APPS); "
                         "notification for topology %s (%s) was not sent.%s",

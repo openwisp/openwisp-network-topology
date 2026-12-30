@@ -962,7 +962,7 @@ class TestParsingError(
         with patch(
             "openwisp_network_topology.base.topology.notify.send", return_value=[]
         ):
-            with self.assertLogs("openwisp_network_topology.base.topology", "WARNING"):
+            with self.assertLogs("openwisp_network_topology.base.topology", "ERROR"):
                 with self.captureOnCommitCallbacks(execute=True):
                     with self.assertRaises(NetdiffException):
                         self.topology.update()

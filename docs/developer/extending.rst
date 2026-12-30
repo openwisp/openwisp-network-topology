@@ -95,8 +95,10 @@ been removed:
     your root ``urls.py``) to deliver topology URL parsing error
     notifications. Existing standalone deployments upgrading to this
     version should add ``"openwisp_notifications"`` to ``INSTALLED_APPS``,
-    include ``openwisp_notifications.urls`` in ``urlpatterns``, and run
-    ``python manage.py migrate``.
+    include ``openwisp_notifications.urls`` in ``urlpatterns``, generate a
+    migration for their custom topology app with ``python manage.py
+    makemigrations <custom_app>``, and then run ``python manage.py
+    migrate``.
 
 For more information about how to work with django projects and django
 apps, please refer to the `django documentation
