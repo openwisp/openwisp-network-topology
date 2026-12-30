@@ -19,11 +19,16 @@ Topology data will be fetched from a URL.
 When some links are not detected anymore they will be flagged as "down"
 straightaway.
 
-If fetching or parsing the topology data fails, the error is stored in the
-*parsing error* field of the topology, displayed in the admin change page,
-and notified once to organization administrators. Repeated failures do not
-send additional notifications. When fetching and parsing succeed again,
-the *parsing error* field is cleared and a recovery notification is sent.
+.. _network_topology_fetch_error_handling:
+
+.. note::
+
+    If fetching or parsing the topology data fails, the error is stored in
+    the *error info* field of the topology, shown in the admin change
+    page, and notified once to organization administrators. Repeated
+    failures do not send additional notifications. When fetching and
+    parsing succeed again, the error info is cleared and a recovery
+    notification is sent.
 
 .. _network_topology_receive_strategy:
 

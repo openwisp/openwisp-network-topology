@@ -151,8 +151,8 @@ class Migration(migrations.Migration):
                     models.CharField(blank=True, max_length=24, verbose_name="metric"),
                 ),
                 (
-                    "parsing_error",
-                    models.TextField(blank=True, verbose_name="parsing error"),
+                    "error_info",
+                    models.TextField(blank=True, verbose_name="error info"),
                 ),
                 ("details", models.CharField(blank=True, max_length=64, null=True)),
                 (

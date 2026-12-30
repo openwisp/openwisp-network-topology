@@ -90,19 +90,20 @@ been removed:
 
 .. note::
 
-    ``openwisp_notifications`` is required in ``INSTALLED_APPS`` to
-    deliver topology URL parsing error notifications. It must be listed
-    before ``openwisp_utils.admin_theme`` in ``INSTALLED_APPS``, and
-    ``"openwisp_notifications.context_processors.notification_api_settings"``
-    must be added to the ``context_processors`` list in ``TEMPLATES``.
-    ``path("", include("openwisp_notifications.urls"))`` must also be
-    registered in your root ``urls.py``. Existing standalone deployments
-    upgrading to this version should add ``"openwisp_notifications"``
-    before ``"openwisp_utils.admin_theme"``, add the context processor,
-    include ``openwisp_notifications.urls`` in ``urlpatterns``, generate a
-    migration for their custom topology app with ``python manage.py
-    makemigrations <custom_app>``, and then run ``python manage.py
-    migrate``.
+    The dependency on ``openwisp_notifications`` was added in version 1.4
+    to notify administrators of topology fetch and parsing errors. Users
+    upgrading from 1.3 and earlier should:
+
+    1. Add ``"openwisp_notifications"`` before
+       ``"openwisp_utils.admin_theme"`` in ``INSTALLED_APPS``
+    2. Add
+       ``"openwisp_notifications.context_processors.notification_api_settings"``
+       to the ``context_processors`` list in ``TEMPLATES``
+    3. Add ``path("", include("openwisp_notifications.urls"))`` to the
+       root ``urls.py``
+    4. Generate a migration for the custom app with ``python manage.py
+       makemigrations <custom_app>``, then run ``python manage.py
+       migrate``
 
 For more information about how to work with django projects and django
 apps, please refer to the `django documentation

@@ -150,7 +150,7 @@ class TestUtils(CreateGraphObjectsMixin, CreateOrgMixin, LoadMixin, TestCase):
         self.assertEqual(stderr.getvalue(), "")
         mocked_logger.assert_not_called()
         t.refresh_from_db()
-        self.assertEqual(t.parsing_error, "Expecting HTTP 200 ok, got 404")
+        self.assertEqual(t.error_info, "Expecting HTTP 200 ok, got 404")
 
     @responses.activate
     def test_update_all_method_unpublished(self):

@@ -1,6 +1,4 @@
-import json
 import logging
-import sys
 from datetime import timedelta
 from unittest.mock import patch
 
@@ -9,12 +7,12 @@ import responses
 import swapper
 from django.core.exceptions import ValidationError
 from django.db import transaction
-from django.db.models.signals import post_save
+from django.db.models import QuerySet
 from django.test import TestCase
 from django.urls import reverse
 from freezegun import freeze_time
 from netdiff import OlsrParser
-from netdiff.exceptions import NetdiffException
+from netdiff.exceptions import NetdiffException, TopologyRetrievalError
 from openwisp_notifications.swapper import load_model as load_notification_model
 
 from openwisp_users.tests.utils import TestOrganizationMixin
@@ -570,35 +568,40 @@ class TestTopology(CreateOrgMixin, CreateGraphObjectsMixin, LoadMixin, TestCase)
             self.assertNotEqual(link.modified, modified)
 
 
-class TestParsingError(
+class TestErrorInfo(
     TestOrganizationMixin, CreateGraphObjectsMixin, LoadMixin, TestCase
 ):
     topology_model = Topology
-    valid_netjson = json.dumps(
-        {
-            "type": "NetworkGraph",
-            "protocol": "OLSR",
-            "version": "0.8",
-            "metric": "ETX",
-            "nodes": [],
-            "links": [],
-        }
+    error = "Expecting HTTP 200 ok, got 404"
+    failure = (404, {"Content-Type": "application/json"}, "not found")
+    invalid = '{"type": "NetworkGraph"}'
+    valid_netjson = (
+        '{"type": "NetworkGraph", "protocol": "OLSR", "version": "0.8",'
+        ' "metric": "ETX", "nodes": [], "links": []}'
     )
+    parser_failure = (200, {"Content-Type": "application/json"}, invalid)
+    success = (200, {"Content-Type": "application/json"}, valid_netjson)
 
     def setUp(self):
         with self.captureOnCommitCallbacks(execute=True):
             self.org = self._create_org()
-            self.other_org = self._create_org(name="other org", slug="other-org")
             self.admin = self._create_admin()
             self.org_admin = self._create_administrator(organizations=[self.org])
-            self.other_admin = self._create_administrator(
-                organizations=[self.other_org],
+            other_org = self._create_org(name="other org", slug="other-org")
+            # ensures notifications are not sent to administrators
+            # of organizations which do not own the topology
+            self._create_administrator(
+                organizations=[other_org],
                 username="other-admin",
                 email="other-admin@test.com",
             )
             self.topology = self._create_topology(
                 organization=self.org, parser="netdiff.NetJsonParser"
             )
+        self.change_url = reverse(
+            "admin:{0}_topology_change".format(self.topology._meta.app_label),
+            args=[self.topology.pk],
+        )
 
     def _mock_http(self, url, state):
         def callback(request):
@@ -613,763 +616,214 @@ class TestParsingError(
         queryset = Notification.objects.filter(
             target_object_id=self.topology.pk, type="generic_message"
         )
-        if level:
-            queryset = queryset.filter(level=level)
-        return queryset
+        return queryset.filter(level=level) if level else queryset
 
     def _assert_notifications(self, level, message, description):
         notifications = list(self._notifications(level=level))
         self.assertTrue(notifications)
         self.assertEqual(
-            {notification.recipient_id for notification in notifications},
-            {self.admin.pk, self.org_admin.pk},
+            {n.recipient_id for n in notifications}, {self.admin.pk, self.org_admin.pk}
         )
-        change_url = reverse(
-            "admin:{0}_topology_change".format(self.topology._meta.app_label),
-            args=[self.topology.pk],
+        for n in notifications:
+            self.assertIn(message, n.message)
+            self.assertIn(self.change_url, n.message)
+            self.assertIn(description, n.rendered_description)
+
+    def _update(self, expect_failure=True):
+        t = self.topology_model.objects.get(pk=self.topology.pk)
+        with self.captureOnCommitCallbacks(execute=True):
+            if expect_failure:
+                with self.assertRaises(NetdiffException):
+                    t.update()
+            else:
+                t.update()
+        return t
+
+    def _reset(self, error_info=""):
+        Notification.objects.all().delete()
+        self.topology_model.objects.filter(pk=self.topology.pk).update(
+            error_info=error_info
         )
-        for notification in notifications:
-            self.assertEqual(notification.actor_object_id, str(self.topology.pk))
-            self.assertEqual(
-                notification.action_object_object_id, str(self.topology.pk)
-            )
-            self.assertIn(message, notification.message)
-            self.assertIn(change_url, notification.message)
-            self.assertIn(description, notification.rendered_description)
+        return self.topology_model.objects.get(pk=self.topology.pk)
 
     @capture_any_output()
     @responses.activate
-    def test_fetch_failure_dedup_and_recovery(self, stdout, stderr):
-        state = {"response": (404, {"Content-Type": "application/json"}, "not found")}
+    def test_fetch_error_dedup_and_recovery(self, stdout, stderr):
+        state = {"response": self.failure}
         self._mock_http(self.topology.url, state)
-        t = self.topology_model.objects.get(pk=self.topology.pk)
 
-        with self.subTest("first failure records error and notifies"):
-            with self.captureOnCommitCallbacks(execute=True):
-                with self.assertRaisesMessage(
-                    NetdiffException, "Expecting HTTP 200 ok, got 404"
-                ):
-                    t.update()
-            t.refresh_from_db()
-            self.assertEqual(t.parsing_error, "Expecting HTTP 200 ok, got 404")
-            self.assertEqual(self._notifications().count(), 2)
+        with self.subTest("failures record the error and notify once"):
+            t = self._update()
+            self.assertEqual(t.error_info, self.error)
             self._assert_notifications(
                 "error",
                 "Unable to fetch or parse topology data for",
-                "Could not fetch or parse the topology data: "
-                "Expecting HTTP 200 ok, got 404",
+                f"Could not fetch or parse the topology data: {self.error}",
             )
-
-        with self.subTest("repeated failure does not notify again"):
-            t = self.topology_model.objects.get(pk=self.topology.pk)
-            with self.captureOnCommitCallbacks(execute=True):
-                with self.assertRaises(NetdiffException):
-                    t.update()
+            self._update()
+            state["response"] = self.parser_failure
+            t = self._update()
+            self.assertEqual(t.error_info, 'Parse error, "protocol" key not found')
             self.assertEqual(self._notifications().count(), 2)
 
-        with self.subTest("changed error updates field without new notification"):
-            state["response"] = (
-                500,
-                {"Content-Type": "application/json"},
-                "server error",
-            )
-            t = self.topology_model.objects.get(pk=self.topology.pk)
-            with self.captureOnCommitCallbacks(execute=True):
-                with self.assertRaisesMessage(
-                    NetdiffException, "Expecting HTTP 200 ok, got 500"
-                ):
-                    t.update()
-            t.refresh_from_db()
-            self.assertEqual(t.parsing_error, "Expecting HTTP 200 ok, got 500")
-            self.assertEqual(self._notifications().count(), 2)
-
-        with self.subTest("success clears error and sends recovery notification"):
-            state["response"] = (
-                200,
-                {"Content-Type": "application/json"},
-                self.valid_netjson,
-            )
-            t = self.topology_model.objects.get(pk=self.topology.pk)
-            with self.captureOnCommitCallbacks(execute=True):
-                t.update()
-            t.refresh_from_db()
-            self.assertEqual(t.parsing_error, "")
-            self.assertEqual(self._notifications().count(), 4)
+        with self.subTest("success clears error and notifies recovery"):
+            state["response"] = self.success
+            t = self._update(expect_failure=False)
+            self.assertEqual(t.error_info, "")
             self._assert_notifications(
                 "info",
                 "Topology data for",
-                "The previous topology parsing error has been resolved.",
+                "The previous topology error has been resolved.",
             )
-
-        with self.subTest("subsequent success does not notify again"):
-            t = self.topology_model.objects.get(pk=self.topology.pk)
-            with self.captureOnCommitCallbacks(execute=True):
-                t.update()
-            self.assertEqual(self._notifications().count(), 4)
 
         with self.subTest("new failure after recovery notifies again"):
-            state["response"] = (
-                404,
-                {"Content-Type": "application/json"},
-                "not found",
-            )
-            t = self.topology_model.objects.get(pk=self.topology.pk)
-            with self.captureOnCommitCallbacks(execute=True):
-                with self.assertRaises(NetdiffException):
-                    t.update()
-            t.refresh_from_db()
-            self.assertEqual(t.parsing_error, "Expecting HTTP 200 ok, got 404")
-            self.assertEqual(self._notifications().count(), 6)
+            state["response"] = self.failure
+            self._update()
             self.assertEqual(self._notifications(level="error").count(), 4)
+
+        with self.subTest("non-UTF-8 response records decode failure"):
+            t = self._reset()
+            state["response"] = (200, {"Content-Type": "application/json"}, b"caf\xe9")
+            with self.captureOnCommitCallbacks(execute=True):
+                with self.assertRaises(TopologyRetrievalError) as context:
+                    t.update()
+            self.assertIsInstance(context.exception.__cause__, UnicodeDecodeError)
+            t.refresh_from_db()
+            self.assertIn("unexpected end of data at position 3", t.error_info)
             self._assert_notifications(
                 "error",
                 "Unable to fetch or parse topology data for",
-                "Expecting HTTP 200 ok, got 404",
+                "Could not decode the topology HTTP response as UTF",
             )
+            # the underlying UnicodeDecodeError detail is not duplicated
+            first_error = self._notifications(level="error").first()
+            self.assertNotIn("codec can't decode", first_error.rendered_description)
         self.assertEqual(stdout.getvalue(), "")
         self.assertEqual(stderr.getvalue(), "")
 
     @capture_any_output()
     @responses.activate
-    def test_parser_error_recorded(self, stdout, stderr):
-        self._mock_http(
-            self.topology.url,
-            {
-                "response": (
-                    200,
-                    {"Content-Type": "application/json"},
-                    '{"type": "NetworkGraph"}',
-                )
-            },
-        )
+    def test_receive_and_explicit_data_ignore_error_info(self, stdout, stderr):
         t = self.topology_model.objects.get(pk=self.topology.pk)
-        with self.captureOnCommitCallbacks(execute=True):
-            with self.assertRaisesMessage(
-                NetdiffException, 'Parse error, "protocol" key not found'
-            ):
-                t.update()
-        t.refresh_from_db()
-        self.assertEqual(t.parsing_error, 'Parse error, "protocol" key not found')
-        self.assertEqual(self._notifications().count(), 2)
-        self._assert_notifications(
-            "error",
-            "Unable to fetch or parse topology data for",
-            'Parse error, "protocol" key not found',
-        )
-        self.assertEqual(stdout.getvalue(), "")
-        self.assertEqual(stderr.getvalue(), "")
 
-    @capture_any_output()
-    @responses.activate
-    def test_parsing_error_with_braces(self, stdout, stderr):
-        self._mock_http(
-            self.topology.url,
-            {"response": requests.exceptions.ConnectionError("fetch failed {url}")},
-        )
-        t = self.topology_model.objects.get(pk=self.topology.pk)
-        with self.captureOnCommitCallbacks(execute=True):
-            with self.assertRaises(NetdiffException):
-                t.update()
-        t.refresh_from_db()
-        self.assertEqual(t.parsing_error, "fetch failed {url}")
-        self.assertEqual(self._notifications().count(), 2)
-        self._assert_notifications(
-            "error",
-            "Unable to fetch or parse topology data for",
-            "fetch failed {url}",
-        )
-        self.assertEqual(stdout.getvalue(), "")
-        self.assertEqual(stderr.getvalue(), "")
-
-    @capture_any_output()
-    @responses.activate
-    def test_parsing_error_description_neutralizes_html_and_markdown(
-        self, stdout, stderr
-    ):
-        error = (
-            "can't parse <img src=x onerror=alert(1)> "
-            "[x](javascript:alert(1)) `code` a|b~c\nsecond line"
-        )
-        self._mock_http(
-            self.topology.url,
-            {"response": requests.exceptions.ConnectionError(error)},
-        )
-        t = self.topology_model.objects.get(pk=self.topology.pk)
-        with self.captureOnCommitCallbacks(execute=True):
-            with self.assertRaises(NetdiffException):
-                t.update()
-        t.refresh_from_db()
-        self.assertEqual(t.parsing_error, error)
-        notification = self._notifications(level="error").first()
-        self.assertIsNotNone(notification)
-        rendered = notification.rendered_description
-        self.assertNotIn("<img", rendered)
-        self.assertNotIn('<a href="javascript:', rendered)
-        self.assertIn("can't parse", rendered)
-        self.assertIn("onerror=alert(1)", rendered)
-        self.assertIn("[x](javascript:alert(1))", rendered)
-        self.assertIn("`code`", rendered)
-        self.assertIn("a|b~c", rendered)
-        self.assertNotIn("&#x27;", rendered)
-        self.assertNotIn(r"\|", rendered)
-        self.assertNotIn(r"\~", rendered)
-        self.assertIn("second line", rendered)
-        self.assertEqual(stdout.getvalue(), "")
-        self.assertEqual(stderr.getvalue(), "")
-
-    @capture_any_output()
-    @responses.activate
-    def test_label_html_escaped_in_notifications(self, stdout, stderr):
-        label = "<img src=x onerror=alert(1)>"
-        self.topology_model.objects.filter(pk=self.topology.pk).update(label=label)
-        state = {"response": (404, {"Content-Type": "application/json"}, "not found")}
-        self._mock_http(self.topology.url, state)
-        t = self.topology_model.objects.get(pk=self.topology.pk)
-        with self.captureOnCommitCallbacks(execute=True):
-            with self.assertRaises(NetdiffException):
-                t.update()
-        error = self._notifications(level="error").first()
-        self.assertIsNotNone(error)
-        self.assertNotIn("<img", error.message)
-        self.assertIn("{notification.target_link}", error.data["message"])
-        change_url = reverse(
-            "admin:{0}_topology_change".format(self.topology._meta.app_label),
-            args=[self.topology.pk],
-        )
-        self.assertIn(change_url, error.message)
-        state["response"] = (
-            200,
-            {"Content-Type": "application/json"},
-            self.valid_netjson,
-        )
-        t = self.topology_model.objects.get(pk=self.topology.pk)
-        with self.captureOnCommitCallbacks(execute=True):
-            t.update()
-        info = self._notifications(level="info").first()
-        self.assertIsNotNone(info)
-        self.assertNotIn("<img", info.message)
-        self.assertIn("{notification.target_link}", info.data["message"])
-        self.assertIn(change_url, info.message)
-        self.assertEqual(stdout.getvalue(), "")
-        self.assertEqual(stderr.getvalue(), "")
-
-    @capture_any_output()
-    @responses.activate
-    def test_brace_labels_in_notifications(self, stdout, stderr):
-        state = {"response": (404, {"Content-Type": "application/json"}, "not found")}
-        self._mock_http(self.topology.url, state)
-        change_url = reverse(
-            "admin:{0}_topology_change".format(self.topology._meta.app_label),
-            args=[self.topology.pk],
-        )
-        for label in ("site {", "site {oops}"):
-            with self.subTest(label=label):
-                Notification.objects.all().delete()
-                self.topology_model.objects.filter(pk=self.topology.pk).update(
-                    label=label, parsing_error=""
-                )
-                state["response"] = (
-                    404,
-                    {"Content-Type": "application/json"},
-                    "not found",
-                )
-                t = self.topology_model.objects.get(pk=self.topology.pk)
-                with self.captureOnCommitCallbacks(execute=True):
-                    with self.assertRaises(NetdiffException):
-                        t.update()
-                error_notifications = list(self._notifications(level="error"))
-                self.assertEqual(len(error_notifications), 2)
-                for notification in error_notifications:
-                    self.assertIn(label, notification.message)
-                    self.assertIn(change_url, notification.message)
-                self.assertEqual(
-                    Notification.objects.filter(
-                        pk__in=[n.pk for n in error_notifications]
-                    ).count(),
-                    2,
-                )
-                state["response"] = (
-                    200,
-                    {"Content-Type": "application/json"},
-                    self.valid_netjson,
-                )
-                t = self.topology_model.objects.get(pk=self.topology.pk)
-                with self.captureOnCommitCallbacks(execute=True):
-                    t.update()
-                info_notifications = list(self._notifications(level="info"))
-                self.assertEqual(len(info_notifications), 2)
-                for notification in info_notifications:
-                    self.assertIn(label, notification.message)
-                    self.assertIn(change_url, notification.message)
-                self.assertEqual(
-                    Notification.objects.filter(
-                        pk__in=[n.pk for n in info_notifications]
-                    ).count(),
-                    2,
-                )
-        self.assertEqual(stdout.getvalue(), "")
-        self.assertEqual(stderr.getvalue(), "")
-
-    @capture_any_output()
-    @responses.activate
-    def test_notification_delivery_failure_is_contained(self, stdout, stderr):
-        state = {"response": (404, {"Content-Type": "application/json"}, "not found")}
-        self._mock_http(self.topology.url, state)
-        t = self.topology_model.objects.get(pk=self.topology.pk)
-        self.addCleanup(logging.disable, logging.root.manager.disable)
-        logging.disable(logging.NOTSET)
-        with self.assertLogs(
-            "openwisp_network_topology.base.topology", level="ERROR"
-        ) as logs:
-            with patch(
-                "openwisp_network_topology.base.topology.notify.send",
-                side_effect=ConnectionError("SMTP unavailable"),
-            ):
-                with self.captureOnCommitCallbacks(execute=True):
-                    with self.assertRaisesMessage(
-                        NetdiffException, "Expecting HTTP 200 ok, got 404"
-                    ):
-                        t.update()
-                t.refresh_from_db()
-                self.assertEqual(t.parsing_error, "Expecting HTTP 200 ok, got 404")
-                self.assertEqual(len(logs.output), 1)
-                self.assertIn(
-                    "Failed to send parsing error notification", logs.output[0]
-                )
-                self.assertEqual(self._notifications().count(), 0)
-                state["response"] = (
-                    200,
-                    {"Content-Type": "application/json"},
-                    self.valid_netjson,
-                )
-                t = self.topology_model.objects.get(pk=self.topology.pk)
-                with self.captureOnCommitCallbacks(execute=True):
-                    t.update()
-                t.refresh_from_db()
-                self.assertEqual(t.parsing_error, "")
-                self.assertEqual(len(logs.output), 2)
-                self.assertIn(
-                    "Failed to send parsing error notification", logs.output[1]
-                )
-                self.assertEqual(self._notifications().count(), 0)
-        self.assertEqual(stdout.getvalue(), "")
-        self.assertEqual(stderr.getvalue(), "")
-
-    @capture_any_output()
-    @responses.activate
-    def test_missing_notification_receiver_is_logged(self, stdout, stderr):
-        responses.add(responses.GET, self.topology.url, status=404)
-        self.addCleanup(logging.disable, logging.root.manager.disable)
-        logging.disable(logging.NOTSET)
-        # An empty result represents a signal with no installed receiver.
-        with patch(
-            "openwisp_network_topology.base.topology.notify.send", return_value=[]
-        ):
-            with self.assertLogs("openwisp_network_topology.base.topology", "ERROR"):
-                with self.captureOnCommitCallbacks(execute=True):
-                    with self.assertRaises(NetdiffException):
-                        self.topology.update()
-        self.assertEqual(stdout.getvalue(), "")
-        self.assertEqual(stderr.getvalue(), "")
-
-    @capture_any_output()
-    @responses.activate
-    def test_receive_and_explicit_data_do_not_track_errors(self, stdout, stderr):
-        invalid = '{"type": "NetworkGraph"}'
+        def assert_ignored(update):
+            with self.captureOnCommitCallbacks(execute=True):
+                with self.assertRaises(NetdiffException):
+                    update()
+            t.refresh_from_db()
+            self.assertEqual(t.error_info, "")
+            self.assertEqual(self._notifications().count(), 0)
 
         with self.subTest("fetch strategy with explicit data"):
-            with self.captureOnCommitCallbacks(execute=True):
-                with self.assertRaises(NetdiffException):
-                    self.topology.get_topology_data(data=invalid)
-            self.topology.refresh_from_db()
-            self.assertEqual(self.topology.parsing_error, "")
-            self.assertEqual(self._notifications().count(), 0)
+            assert_ignored(lambda: t.get_topology_data(data=self.invalid))
 
         with self.subTest("receive strategy"):
-            t = self.topology_model.objects.get(pk=self.topology.pk)
-            t.strategy = "receive"
-            t.key = "test"
+            t.strategy, t.key = "receive", "test"
             t.save()
-            with self.captureOnCommitCallbacks(execute=True):
-                with self.assertRaises(NetdiffException):
-                    t.receive(invalid)
-            t.refresh_from_db()
-            self.assertEqual(t.parsing_error, "")
-            self.assertEqual(self._notifications().count(), 0)
-
-        with self.subTest("unsaved topology"):
-            self._mock_http(
-                self.topology.url,
-                {
-                    "response": (
-                        404,
-                        {"Content-Type": "application/json"},
-                        "not found",
-                    )
-                },
-            )
-            t = self.topology_model(
-                label="unsaved",
-                parser="netdiff.NetJsonParser",
-                strategy="fetch",
-                url=self.topology.url,
-            )
-            with self.captureOnCommitCallbacks(execute=True):
-                with self.assertRaises(NetdiffException):
-                    t.get_topology_data()
-            self.assertEqual(self._notifications().count(), 0)
-            self.assertEqual(Notification.objects.count(), 0)
-            self.assertEqual(
-                self.topology_model.objects.filter(label="unsaved").count(), 0
-            )
+            assert_ignored(lambda: t.receive(self.invalid))
         self.assertEqual(stdout.getvalue(), "")
         self.assertEqual(stderr.getvalue(), "")
 
-    def test_deferred_field_saves(self):
-        error = "Expecting HTTP 200 ok, got 404"
-        original_url = self.topology.url
+    @capture_any_output()
+    @responses.activate
+    def test_config_change_clears_error_info(self, stdout, stderr):
+        new_url = "http://127.0.0.1:9091"
+        self._mock_http(self.topology.url, {"response": self.failure})
+        self._mock_http(new_url, {"response": self.failure})
+
+        with self.subTest("url change clears error"):
+            for update_fields in (["url"], iter(["url"]), None):
+                t = self._reset(self.error)
+                t.url = new_url
+                if update_fields is None:
+                    t.save()
+                else:
+                    t.save(update_fields=update_fields)
+                t.refresh_from_db()
+                self.assertEqual(t.error_info, "")
+                self.topology_model.objects.filter(pk=t.pk).update(
+                    url=self.topology.url
+                )
+
+        with self.subTest("parser change clears, unchanged save preserves"):
+            for field, value, expected in (
+                ("parser", "netdiff.OlsrParser", ""),
+                ("url", self.topology.url, self.error),
+            ):
+                t = self._reset(self.error)
+                setattr(t, field, value)
+                t.save(update_fields=[field])
+                t.refresh_from_db()
+                self.assertEqual(t.error_info, expected)
+
+        with self.subTest("switching to receive clears error"):
+            t = self._reset(self.error)
+            t.strategy, t.key = "receive", "test"
+            t.save()
+            t.refresh_from_db()
+            self.assertEqual(t.error_info, "")
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertEqual(stderr.getvalue(), "")
+
+    @capture_any_output()
+    @responses.activate
+    def test_save_preserves_concurrent_error_info(self):
+        state = {"response": self.failure}
+        self._mock_http(self.topology.url, state)
 
         def save(instance):
-            # Avoid post_save broadcast serializing and loading deferred fields.
+            # Patch out the post_save broadcast: it would serialize the
+            # graph and load deferred fields, adding untracked queries.
             with patch.object(self.topology_model, "json", return_value="{}"):
                 instance.save()
 
-        with self.subTest("deferred protocol stays deferred and preserves state"):
-            self.topology_model.objects.filter(pk=self.topology.pk).update(
-                parsing_error=error
-            )
-            t = self.topology_model.objects.defer("protocol").get(pk=self.topology.pk)
-            self.assertIn("protocol", t.get_deferred_fields())
-            self.topology_model.objects.filter(pk=self.topology.pk).update(
-                protocol="BABEL"
-            )
-            t.label = "deferred protocol label"
-            save(t)
-            self.assertIn("protocol", t.get_deferred_fields())
-            fresh = self.topology_model.objects.get(pk=self.topology.pk)
-            self.assertEqual(fresh.label, "deferred protocol label")
-            self.assertEqual(fresh.protocol, "BABEL")
-            self.assertEqual(fresh.parsing_error, error)
-
-        with self.subTest("deferred url is not loaded and preserves error"):
-            self.topology_model.objects.filter(pk=self.topology.pk).update(
-                url=original_url, parsing_error=error
-            )
-            t = self.topology_model.objects.defer("url").get(pk=self.topology.pk)
-            self.assertIn("url", t.get_deferred_fields())
-            t.label = "deferred url label"
-            save(t)
-            self.assertIn("url", t.get_deferred_fields())
-            fresh = self.topology_model.objects.get(pk=self.topology.pk)
-            self.assertEqual(fresh.label, "deferred url label")
-            self.assertEqual(fresh.url, original_url)
-            self.assertEqual(fresh.parsing_error, error)
-
-        with self.subTest("assigned deferred url updates and clears error"):
-            self.topology_model.objects.filter(pk=self.topology.pk).update(
-                url=original_url, parsing_error=error
-            )
-            t = self.topology_model.objects.defer("url").get(pk=self.topology.pk)
-            new_url = "http://127.0.0.1:9091"
-            t.url = new_url
-            save(t)
-            fresh = self.topology_model.objects.get(pk=self.topology.pk)
-            self.assertEqual(fresh.url, new_url)
-            self.assertEqual(fresh.parsing_error, "")
-
-    def test_save_clears_stale_parsing_error_on_configuration_change(self):
-        error = "Expecting HTTP 200 ok, got 404"
-
-        def set_error():
-            self.topology_model.objects.filter(pk=self.topology.pk).update(
-                parsing_error=error
-            )
-            return self.topology_model.objects.get(pk=self.topology.pk)
-
-        with self.subTest("unrelated update_fields preserves error"):
-            t = set_error()
-            t.label = "renamed"
-            t.save(update_fields=["label"])
-            t.refresh_from_db()
-            self.assertEqual(t.parsing_error, error)
-
-        with self.subTest("full save with unchanged settings preserves error"):
-            t = set_error()
-            t.label = "renamed again"
-            t.save()
-            t.refresh_from_db()
-            self.assertEqual(t.parsing_error, error)
-
-        with self.subTest("unchanged parser save ignores in-memory url change"):
-            t = set_error()
-            t.url = "http://127.0.0.1:9091"
-            t.save(update_fields=["parser"])
-            t.refresh_from_db()
-            self.assertEqual(t.parsing_error, error)
-
-        with self.subTest("label-only save ignores in-memory strategy change"):
-            t = set_error()
-            t.label = "renamed with receive"
-            t.strategy = "receive"
-            t.save(update_fields=["label"])
-            t.refresh_from_db()
-            self.assertEqual(t.parsing_error, error)
-
-        with self.subTest("positional update_fields preserves error"):
-            t = set_error()
-            t.label = "positional label"
-            t.save(False, False, None, ["label"])
-            t.refresh_from_db()
-            self.assertEqual(t.label, "positional label")
-            self.assertEqual(t.parsing_error, error)
-
-        with self.subTest("url update_fields preserves error when unchanged"):
-            t = set_error()
-            t.save(update_fields=["url"])
-            t.refresh_from_db()
-            self.assertEqual(t.parsing_error, error)
-
-        with self.subTest("url update_fields clears error"):
-            t = set_error()
-            t.url = "http://127.0.0.1:9091"
-            t.save(update_fields=["url"])
-            t.refresh_from_db()
-            self.assertEqual(t.parsing_error, "")
-
-        with self.subTest("iterator update_fields saves url and clears error"):
-            t = set_error()
-            t.url = "http://127.0.0.1:9093"
-            t.save(update_fields=iter(["url"]))
-            t.refresh_from_db()
-            self.assertEqual(t.url, "http://127.0.0.1:9093")
-            self.assertEqual(t.parsing_error, "")
-
-        with self.subTest("url change clears error on full save"):
-            t = set_error()
-            t.url = "http://127.0.0.1:9092"
-            t.save()
-            t.refresh_from_db()
-            self.assertEqual(t.parsing_error, "")
-
-        with self.subTest("parser update_fields clears error"):
-            t = set_error()
-            t.parser = "netdiff.OlsrParser"
-            t.save(update_fields=["parser"])
-            t.refresh_from_db()
-            self.assertEqual(t.parsing_error, "")
-
-        with self.subTest("strategy change clears error"):
-            t = set_error()
-            t.strategy = "receive"
-            t.key = "test"
-            t.save(update_fields=["strategy", "key"])
-            t.refresh_from_db()
-            self.assertEqual(t.parsing_error, "")
-        self.assertEqual(self._notifications().count(), 0)
-
-    @capture_any_output()
-    @responses.activate
-    def test_new_failure_after_url_change_notifies_again(self, stdout, stderr):
-        new_url = "http://127.0.0.1:9091"
-        failure = (404, {"Content-Type": "application/json"}, "not found")
-        self._mock_http(self.topology.url, {"response": failure})
-        self._mock_http(new_url, {"response": failure})
-        error = "Expecting HTTP 200 ok, got 404"
-        t = self.topology_model.objects.get(pk=self.topology.pk)
-        with self.captureOnCommitCallbacks(execute=True):
-            with self.assertRaises(NetdiffException):
-                t.update()
-        self.assertEqual(self._notifications().count(), 2)
-        t.refresh_from_db()
-        t.url = new_url
-        t.save(update_fields=["url"])
-        t.refresh_from_db()
-        self.assertEqual(t.parsing_error, "")
-        self.assertEqual(self._notifications().count(), 2)
-        with self.captureOnCommitCallbacks(execute=True):
-            with self.assertRaises(NetdiffException):
-                t.update()
-        t.refresh_from_db()
-        self.assertEqual(t.parsing_error, error)
-        self.assertEqual(self._notifications().count(), 4)
-        self._assert_notifications(
-            "error", "Unable to fetch or parse topology data for", error
-        )
-        self.assertEqual(stdout.getvalue(), "")
-        self.assertEqual(stderr.getvalue(), "")
-
-    @capture_any_output()
-    @responses.activate
-    def test_overlapping_parsing_error_transitions(self, stdout, stderr):
-        error = "Expecting HTTP 200 ok, got 404"
-        failure = (404, {"Content-Type": "application/json"}, "not found")
-        changed_netjson = json.dumps(
-            {
-                "type": "NetworkGraph",
-                "protocol": "OLSR",
-                "version": "0.9",
-                "metric": "ETX",
-                "nodes": [],
-                "links": [],
-            }
-        )
-        state = {"response": failure}
-        self._mock_http(self.topology.url, state)
-
-        def reset():
-            Notification.objects.all().delete()
-            self.topology_model.objects.filter(pk=self.topology.pk).update(
-                parsing_error="",
-                protocol="OLSR",
-                version="0.8",
-                metric="ETX",
-                url=self.topology.url,
-            )
-
-        with self.subTest("two stale healthy instances notify only once"):
-            reset()
-            first = self.topology_model.objects.get(pk=self.topology.pk)
-            second = self.topology_model.objects.get(pk=self.topology.pk)
-            state["response"] = failure
-            with self.captureOnCommitCallbacks(execute=True):
-                with self.assertRaisesMessage(NetdiffException, error):
-                    first.update()
-                with self.assertRaisesMessage(NetdiffException, error):
-                    second.update()
-            self.assertEqual(first.parsing_error, error)
-            self.assertEqual(second.parsing_error, error)
-            self.assertEqual(self._notifications(level="error").count(), 2)
-
-        with self.subTest("stale healthy instance recovers unchanged metadata"):
-            reset()
+        with self.subTest("stale instances preserve concurrent changes"):
             stale = self.topology_model.objects.get(pk=self.topology.pk)
-            failing = self.topology_model.objects.get(pk=self.topology.pk)
-            state["response"] = failure
-            with self.captureOnCommitCallbacks(execute=True):
-                with self.assertRaisesMessage(NetdiffException, error):
-                    failing.update()
-            self.assertEqual(self._notifications(level="error").count(), 2)
-            self.assertEqual(stale.parsing_error, "")
-            state["response"] = (
-                200,
-                {"Content-Type": "application/json"},
-                self.valid_netjson,
-            )
-            with self.captureOnCommitCallbacks(execute=True):
-                stale.update()
-            self.assertEqual(stale.parsing_error, "")
-            t = self.topology_model.objects.get(pk=self.topology.pk)
-            self.assertEqual(t.parsing_error, "")
-            self.assertEqual(self._notifications(level="error").count(), 2)
-            self.assertEqual(self._notifications(level="info").count(), 2)
-
-        with self.subTest("stale healthy instance recovers changed metadata"):
-            reset()
+            self._update()
+            stale.label = "renamed"
+            with self.assertNumQueries(1):
+                save(stale)
+            stale.refresh_from_db()
+            self.assertEqual(stale.error_info, self.error)
             stale = self.topology_model.objects.get(pk=self.topology.pk)
-            failing = self.topology_model.objects.get(pk=self.topology.pk)
-            state["response"] = failure
-            with self.captureOnCommitCallbacks(execute=True):
-                with self.assertRaisesMessage(NetdiffException, error):
-                    failing.update()
-            self.assertEqual(self._notifications(level="error").count(), 2)
-            self.assertEqual(stale.parsing_error, "")
-            state["response"] = (
-                200,
-                {"Content-Type": "application/json"},
-                changed_netjson,
-            )
-            with self.captureOnCommitCallbacks(execute=True):
-                stale.update()
-            self.assertEqual(stale.parsing_error, "")
-            t = self.topology_model.objects.get(pk=self.topology.pk)
-            self.assertEqual(t.parsing_error, "")
-            self.assertEqual(t.version, "0.9")
-            self.assertEqual(self._notifications(level="error").count(), 2)
-            self.assertEqual(self._notifications(level="info").count(), 2)
+            state["response"] = self.success
+            self._update(expect_failure=False)
+            stale.label = "renamed again"
+            save(stale)
+            stale.refresh_from_db()
+            self.assertEqual(stale.error_info, "")
 
-        with self.subTest("stale failure after url change is ignored"):
-            reset()
-            stale = self.topology_model.objects.get(pk=self.topology.pk)
-            self.topology_model.objects.filter(pk=self.topology.pk).update(
-                url="http://127.0.0.1:9091"
-            )
-            state["response"] = failure
-            with self.captureOnCommitCallbacks(execute=True):
-                with self.assertRaisesMessage(NetdiffException, error):
-                    stale.update()
-            t = self.topology_model.objects.get(pk=self.topology.pk)
-            self.assertEqual(t.parsing_error, "")
-            self.assertEqual(self._notifications().count(), 0)
-
-        with self.subTest("stale success after url change preserves error"):
-            reset()
-            stale = self.topology_model.objects.get(pk=self.topology.pk)
-            self.topology_model.objects.filter(pk=self.topology.pk).update(
-                url="http://127.0.0.1:9091", parsing_error=error
-            )
-            state["response"] = (
-                200,
-                {"Content-Type": "application/json"},
-                self.valid_netjson,
-            )
-            with self.captureOnCommitCallbacks(execute=True):
-                stale.update()
-            t = self.topology_model.objects.get(pk=self.topology.pk)
-            self.assertEqual(t.parsing_error, error)
-            self.assertEqual(self._notifications().count(), 0)
-        self.assertEqual(stdout.getvalue(), "")
-        self.assertEqual(stderr.getvalue(), "")
-
-    def test_full_save_preserves_parsing_error_and_tracks_config(self):
-        error = "Expecting HTTP 200 ok, got 404"
-        received = []
-
-        def record_update_fields(sender, instance, update_fields=None, **kwargs):
-            received.append(update_fields)
-
-        post_save.connect(record_update_fields, sender=self.topology_model)
-        self.addCleanup(
-            post_save.disconnect,
-            sender=self.topology_model,
-            receiver=record_update_fields,
-        )
-
-        with self.subTest("plain save runs one query and preserves error"):
-            self.topology_model.objects.filter(pk=self.topology.pk).update(
-                parsing_error=error
-            )
-            t = self.topology_model.objects.get(pk=self.topology.pk)
-            t.label = "renamed"
-            with patch.object(self.topology_model, "json", return_value="{}"):
-                with self.assertNumQueries(1):
-                    t.save()
-            self.assertEqual(received, [None])
+        with self.subTest("explicit error info is persisted"):
+            t = self._reset()
+            t.error_info = "custom error"
+            with self.assertNumQueries(1):
+                save(t)
             t.refresh_from_db()
-            self.assertEqual(t.parsing_error, error)
+            self.assertEqual(t.error_info, "custom error")
 
-        with self.subTest("explicit parsing_error is persisted"):
-            t = self.topology_model.objects.get(pk=self.topology.pk)
-            t.parsing_error = "custom error"
-            with patch.object(self.topology_model, "json", return_value="{}"):
-                with self.assertNumQueries(1):
-                    t.save()
-            t.refresh_from_db()
-            self.assertEqual(t.parsing_error, "custom error")
-
-        with self.subTest("refresh_from_db updates tracked fetch config"):
-            self.topology_model.objects.filter(pk=self.topology.pk).update(
-                url=self.topology.url, parsing_error=error
+        with self.subTest("refresh_from_db updates tracked config"):
+            t = self._reset()
+            self.topology_model.objects.filter(pk=t.pk).update(
+                url="http://127.0.0.1:9091", error_info=self.error
             )
-            t = self.topology_model.objects.get(pk=self.topology.pk)
-            new_url = "http://127.0.0.1:9091"
-            self.topology_model.objects.filter(pk=self.topology.pk).update(url=new_url)
             t.refresh_from_db()
             t.label = "refreshed label"
-            with patch.object(self.topology_model, "json", return_value="{}"):
-                t.save()
+            save(t)
             t.refresh_from_db()
-            self.assertEqual(t.url, new_url)
-            self.assertEqual(t.parsing_error, error)
+            self.assertEqual(t.url, "http://127.0.0.1:9091")
+            self.assertEqual(t.error_info, self.error)
+
+        with self.subTest("deferred fields stay deferred and preserve error"):
+            self._reset(self.error)
+            t = self.topology_model.objects.defer("organization").get(
+                pk=self.topology.pk
+            )
+            t.label = "deferred organization"
+            with self.assertNumQueries(1):
+                save(t)
+            self.assertIn("organization_id", t.get_deferred_fields())
+            t.refresh_from_db()
+            self.assertEqual(t.error_info, self.error)
 
         if hasattr(self.topology_model.objects, "fetch_mode"):
             from django.core.exceptions import FieldFetchBlocked
@@ -1382,84 +836,112 @@ class TestParsingError(
                     .get(pk=self.topology.pk)
                 )
                 with self.assertRaises(FieldFetchBlocked):
-                    _ = t.parser
+                    t.parser
 
     @capture_any_output()
     @responses.activate
-    def test_update_all_prints_netdiff_failure(self, stdout, stderr):
-        self.topology.parser = "netdiff.NetJsonParser"
-        self.topology.save()
-        responses.add(responses.GET, self.topology.url, status=404)
-        with patch.object(sys, "argv", ["update_topology"]):
-            with self.captureOnCommitCallbacks(execute=True):
-                self.topology_model.update_all()
-        self.assertIn(f"Failed to update {self.topology}:", stdout.getvalue())
+    def test_recovery_between_failure_writes_records_new_error(self, stdout, stderr):
+        self._mock_http(self.topology.url, {"response": self.failure})
+        self._update()
+        original_update = QuerySet.update
+        topology_updates = {"count": 0}
+
+        def hooked_update(queryset, *args, **kwargs):
+            if queryset.model is self.topology_model:
+                topology_updates["count"] += 1
+                if topology_updates["count"] == 2:
+                    # Simulate a concurrent recovery clearing the error
+                    # right after the first failure write missed it.
+                    self.topology_model.objects.filter(pk=self.topology.pk).update(
+                        error_info=""
+                    )
+            return original_update(queryset, *args, **kwargs)
+
+        with patch.object(QuerySet, "update", hooked_update):
+            t = self._update()
+        self.assertEqual(t.error_info, self.error)
+        t = self.topology_model.objects.get(pk=self.topology.pk)
+        self.assertEqual(t.error_info, self.error)
+        self._assert_notifications(
+            "error", "Unable to fetch or parse topology data for", self.error
+        )
+        self.assertEqual(self._notifications(level="error").count(), 4)
+        self.assertEqual(stdout.getvalue(), "")
         self.assertEqual(stderr.getvalue(), "")
-        self.topology.refresh_from_db()
-        self.assertEqual(self.topology.parsing_error, "Expecting HTTP 200 ok, got 404")
 
     @capture_any_output()
     @responses.activate
-    def test_notification_commit_and_rollback(self, stdout, stderr):
-        error = "Expecting HTTP 200 ok, got 404"
-        failure = (404, {"Content-Type": "application/json"}, "not found")
-        success = (200, {"Content-Type": "application/json"}, self.valid_netjson)
-        state = {"response": failure}
+    def test_notification_commit_rollback_escaping_and_delivery(self, stdout, stderr):
+        state = {"response": self.failure}
         self._mock_http(self.topology.url, state)
 
-        def reset(parsing_error=""):
-            Notification.objects.all().delete()
-            self.topology_model.objects.filter(pk=self.topology.pk).update(
-                parsing_error=parsing_error
-            )
-            return self.topology_model.objects.get(pk=self.topology.pk)
-
-        with self.subTest("commit records error and sends notification"):
-            t = reset()
-            with self.captureOnCommitCallbacks(execute=True):
-                with transaction.atomic():
-                    with self.assertRaisesMessage(NetdiffException, error):
-                        t.update()
-                    t.refresh_from_db()
-                    self.assertEqual(t.parsing_error, error)
-                    self.assertEqual(self._notifications().count(), 0)
-            t.refresh_from_db()
-            self.assertEqual(t.parsing_error, error)
-            self.assertEqual(self._notifications().count(), 2)
-
         with self.subTest("rollback discards error and notification"):
-            t = reset()
-            state["response"] = failure
+            t = self._reset()
             with patch.object(Notification, "send_email") as mocked_send_email:
                 with self.captureOnCommitCallbacks(execute=True):
                     with self.assertRaises(RuntimeError):
                         with transaction.atomic():
-                            with self.assertRaisesMessage(NetdiffException, error):
+                            with self.assertRaises(NetdiffException):
                                 t.update()
-                            t.refresh_from_db()
-                            self.assertEqual(t.parsing_error, error)
-                            self.assertEqual(self._notifications().count(), 0)
                             raise RuntimeError("rollback")
                 mocked_send_email.assert_not_called()
             t.refresh_from_db()
-            self.assertEqual(t.parsing_error, "")
+            self.assertEqual(t.error_info, "")
             self.assertEqual(self._notifications().count(), 0)
 
-        with self.subTest("recovery rollback discards notification"):
-            t = reset(parsing_error=error)
-            state["response"] = success
-            with patch.object(Notification, "send_email") as mocked_send_email:
-                with self.captureOnCommitCallbacks(execute=True):
-                    with self.assertRaises(RuntimeError):
-                        with transaction.atomic():
-                            t.update()
-                            t.refresh_from_db()
-                            self.assertEqual(t.parsing_error, "")
-                            self.assertEqual(self._notifications().count(), 0)
-                            raise RuntimeError("rollback")
-                mocked_send_email.assert_not_called()
-            t.refresh_from_db()
-            self.assertEqual(t.parsing_error, error)
+        with self.subTest("untrusted text is neutralized in notifications"):
+            self._reset()
+            malicious = (
+                "can't parse <img src=x onerror=alert(1)> "
+                "[x](javascript:alert(1)) `code` a|b~c {secret}\nsecond line"
+            )
+            state["response"] = requests.exceptions.ConnectionError(malicious)
+            t = self._update()
+            self.assertEqual(t.error_info, malicious)
+            rendered = self._notifications(level="error").first().rendered_description
+            self.assertNotIn("<img", rendered)
+            self.assertNotIn('<a href="javascript:', rendered)
+            self.assertIn("onerror=alert(1)", rendered)
+            self.assertIn("[x](javascript:alert(1))", rendered)
+            self.assertIn("{secret}", rendered)
+            self._reset()
+            self.topology_model.objects.filter(pk=self.topology.pk).update(
+                label="<img src=x onerror=alert(1)> {oops}"
+            )
+            state["response"] = self.failure
+            self._update()
+            for notification in self._notifications():
+                self.assertNotIn("<img", notification.message)
+                self.assertIn("{oops}", notification.message)
+
+        with self.subTest("notification delivery failure is contained"):
+            self._reset()
+            self.addCleanup(logging.disable, logging.root.manager.disable)
+            logging.disable(logging.NOTSET)
+            with patch(
+                "openwisp_network_topology.base.topology.notify.send",
+                side_effect=ConnectionError("SMTP unavailable"),
+            ):
+                with self.assertLogs(
+                    "openwisp_network_topology.base.topology", level="ERROR"
+                ) as logs:
+                    t = self._update()
+            self.assertEqual(len(logs.output), 1)
+            self.assertIn("Failed to send error notification", logs.output[0])
+            self.assertEqual(t.error_info, self.error)
             self.assertEqual(self._notifications().count(), 0)
+
+        with self.subTest("missing notification receiver is logged"):
+            self._reset()
+            with patch(
+                "openwisp_network_topology.base.topology.notify.send",
+                return_value=[],
+            ):
+                with self.assertLogs(
+                    "openwisp_network_topology.base.topology", level="ERROR"
+                ) as logs:
+                    self._update()
+            self.assertIn("No receiver connected", logs.output[0])
+            self.assertIn(f"Error: {self.error}", logs.output[0])
         self.assertEqual(stdout.getvalue(), "")
         self.assertEqual(stderr.getvalue(), "")

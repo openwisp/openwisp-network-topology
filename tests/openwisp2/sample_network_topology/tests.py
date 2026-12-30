@@ -9,7 +9,7 @@ from openwisp_network_topology.tests.test_snapshot import (
     TestSnapshot as BaseTestSnapshot,
 )
 from openwisp_network_topology.tests.test_topology import (
-    TestParsingError as BaseTestParsingError,
+    TestErrorInfo as BaseTestErrorInfo,
 )
 from openwisp_network_topology.tests.test_topology import (
     TestTopology as BaseTestTopology,
@@ -48,7 +48,7 @@ class TestTopology(BaseTestTopology):
     pass
 
 
-class TestParsingError(BaseTestParsingError):
+class TestErrorInfo(BaseTestErrorInfo):
     pass
 
 
@@ -73,7 +73,7 @@ del BaseTestMultitenantAdmin
 del BaseTestApi
 del BaseTestLink
 del BaseTestNode
-del BaseTestParsingError
+del BaseTestErrorInfo
 del BaseTestSnapshot
 del BaseTestTopology
 del BaseTestUtils

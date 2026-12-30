@@ -10,7 +10,7 @@ class Migration(migrations.Migration):
     operations = [
         migrations.AddField(
             model_name="topology",
-            name="parsing_error",
-            field=models.TextField(blank=True, verbose_name="parsing error"),
+            name="error_info",
+            field=models.TextField(blank=True, verbose_name="error info"),
         ),
     ]

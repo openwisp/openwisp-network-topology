@@ -142,29 +142,3 @@ Alternatively you can install the latest development version from Git:
 .. code-block:: shell
 
     pip install -e git+https://github.com/openwisp/openwisp-network-topology#egg=openwisp_network-topology
-
-Upgrading Standalone Deployments
---------------------------------
-
-If you are upgrading an existing standalone deployment, ensure
-``"openwisp_notifications"`` is added before
-``"openwisp_utils.admin_theme"`` in ``INSTALLED_APPS`` in your
-``settings.py``, add
-``"openwisp_notifications.context_processors.notification_api_settings"``
-to the ``context_processors`` list in ``TEMPLATES``, and include
-``openwisp_notifications.urls`` in your root ``urls.py``:
-
-.. code-block:: python
-
-    path("", include("openwisp_notifications.urls")),
-
-If your project extends ``AbstractTopology`` with a custom swappable app,
-generate a migration for your custom app before running ``migrate``:
-
-.. code-block:: shell
-
-    python manage.py makemigrations <custom_app>
-    python manage.py migrate
-
-If you use the default ``openwisp_network_topology`` app directly, run
-``python manage.py migrate`` to apply the bundled migrations.

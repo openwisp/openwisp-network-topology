@@ -10,6 +10,7 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Permission
 from django.test import RequestFactory, TestCase
 from django.urls import reverse
+from openwisp_notifications.swapper import load_model as load_notification_model
 
 from openwisp_users.tests.utils import TestMultitenantAdminMixin, TestOrganizationMixin
 from openwisp_utils.tests import AdminActionPermTestMixin, capture_any_output
@@ -19,10 +20,17 @@ from .utils import CreateGraphObjectsMixin, CreateOrgMixin, LoadMixin
 
 Link = swapper.load_model("topology", "Link")
 Node = swapper.load_model("topology", "Node")
+Notification = load_notification_model("Notification")
 Topology = swapper.load_model("topology", "Topology")
 
 
-class TestAdmin(CreateGraphObjectsMixin, CreateOrgMixin, LoadMixin, TestCase):
+class TestAdmin(
+    CreateGraphObjectsMixin,
+    CreateOrgMixin,
+    LoadMixin,
+    TestOrganizationMixin,
+    TestCase,
+):
     module = "openwisp_network_topology"
     app_label = "topology"
     topology_model = Topology
@@ -142,7 +150,51 @@ class TestAdmin(CreateGraphObjectsMixin, CreateOrgMixin, LoadMixin, TestCase):
         self.assertNotIn("Failed to", stdout.getvalue())
         self.assertNotIn("Failed to", stderr.getvalue())
         t.refresh_from_db()
-        self.assertEqual(t.parsing_error, "Expecting HTTP 200 ok, got 404")
+        self.assertEqual(t.error_info, "Expecting HTTP 200 ok, got 404")
+
+    @capture_any_output()
+    @responses.activate
+    def test_update_selected_decode_error(self, stdout, stderr):
+        t = self.topology_model.objects.first()
+        t.parser = "netdiff.NetJsonParser"
+        t.save()
+        # The fixture user bypasses the ORM signals which create
+        # notification settings, hence an administrator is created here
+        # to receive the notification.
+        with self.captureOnCommitCallbacks(execute=True):
+            self._create_administrator(organizations=[t.organization])
+        responses.add(
+            responses.GET,
+            "http://127.0.0.1:9090",
+            body=b"caf\xe9",
+            status=200,
+            content_type="application/json",
+        )
+        with patch("openwisp_network_topology.admin.log_failure") as mocked_log_failure:
+            with self.captureOnCommitCallbacks(execute=True):
+                response = self.client.post(
+                    self.changelist_path,
+                    {"action": "update_selected", "_selected_action": str(t.pk)},
+                    follow=True,
+                )
+        message = list(response.context["messages"])[0]
+        self.assertEqual(message.tags, "error")
+        self.assertIn("not updated", message.message)
+        self.assertIn(
+            "Could not decode the topology HTTP response as UTF-8", message.message
+        )
+        self.assertIn("position 3", message.message)
+        self.assertNotIn("codec can't decode", message.message)
+        mocked_log_failure.assert_not_called()
+        t.refresh_from_db()
+        self.assertEqual(
+            t.error_info,
+            "Could not decode the topology HTTP response as UTF-8: "
+            "unexpected end of data at position 3",
+        )
+        notification = Notification.objects.get(target_object_id=t.pk, level="error")
+        self.assertIn("position 3", notification.rendered_description)
+        self.assertNotIn("codec can't decode", notification.rendered_description)
 
     @capture_any_output()
     def test_update_selected_unexpected_error_logged(self, stdout, stderr):
@@ -265,7 +317,7 @@ class TestAdmin(CreateGraphObjectsMixin, CreateOrgMixin, LoadMixin, TestCase):
         )
         self.assertContains(response, '<div class="djnjg-overlay">')
 
-    def test_topology_parsing_error_field(self):
+    def test_topology_error_info_field(self):
         topology = self.topology_model.objects.first()
         change_path = reverse(
             "{0}_topology_change".format(self.prefix), args=[topology.pk]
@@ -275,21 +327,31 @@ class TestAdmin(CreateGraphObjectsMixin, CreateOrgMixin, LoadMixin, TestCase):
         with self.subTest("field hidden for healthy topology"):
             response = self.client.get(change_path)
             self.assertEqual(response.status_code, 200)
-            self.assertNotContains(response, "field-parsing_error")
+            self.assertNotContains(response, "field-error_info")
 
         with self.subTest("field hidden in add form"):
             response = self.client.get(add_path)
             self.assertEqual(response.status_code, 200)
-            self.assertNotContains(response, "field-parsing_error")
+            self.assertNotContains(response, "field-error_info")
 
-        with self.subTest("field shown when parsing error is set"):
+        with self.subTest("field shown when error info is set"):
             error = "Expecting HTTP 200 ok, got 404"
-            topology.parsing_error = error
-            topology.save(update_fields=["parsing_error"])
+            topology.error_info = error
+            topology.save(update_fields=["error_info"])
             response = self.client.get(change_path)
             self.assertEqual(response.status_code, 200)
-            self.assertContains(response, "field-parsing_error")
+            self.assertContains(response, "field-error_info")
             self.assertContains(response, error)
+
+        with self.subTest("custom admin omitting the field returns 200"):
+            admin_class = type(admin.site._registry[self.topology_model])
+            custom_fields = [
+                field for field in admin_class.fields if field != "error_info"
+            ]
+            with patch.object(admin_class, "fields", custom_fields):
+                for path in (change_path, add_path):
+                    response = self.client.get(path)
+                    self.assertEqual(response.status_code, 200)
 
     def test_topology_visualize_view(self):
         t = self.topology_model.objects.first()

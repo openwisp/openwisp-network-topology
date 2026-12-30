@@ -82,7 +82,7 @@ class AbstractTopology(ShareableOrgMixin, TimeStampedEditableModel):
     version = models.CharField(_("version"), max_length=24, blank=True)
     revision = models.CharField(_("revision"), max_length=64, blank=True)
     metric = models.CharField(_("metric"), max_length=24, blank=True)
-    parsing_error = models.TextField(_("parsing error"), blank=True)
+    error_info = models.TextField(_("error info"), blank=True)
 
     status = {"added": "up", "removed": "down", "changed": "up"}
     action = {"added": "add", "changed": "change", "removed": "remove"}
@@ -106,6 +106,9 @@ class AbstractTopology(ShareableOrgMixin, TimeStampedEditableModel):
             raise ValidationError(
                 {"key": [_("a key must be specified when using RECEIVE strategy")]}
             )
+
+    # fields whose loaded values are tracked to detect concurrent changes
+    _TRACKED_FIELDS = ("url", "parser", "strategy", "error_info")
 
     @cached_property
     def parser_class(self):
@@ -139,14 +142,11 @@ class AbstractTopology(ShareableOrgMixin, TimeStampedEditableModel):
                 )
             except Exception:
                 logger.exception(
-                    "Failed to send parsing error notification for topology %s",
-                    self.pk,
+                    "Failed to send error notification for topology %s", self.pk
                 )
             else:
                 if not responses:
-                    detail = (
-                        f" Error: {self.parsing_error}" if self.parsing_error else ""
-                    )
+                    detail = f" Error: {self.error_info}" if self.error_info else ""
                     logger.error(
                         'No receiver connected for "openwisp_notifications" '
                         "(ensure it is added to INSTALLED_APPS); "
@@ -173,60 +173,53 @@ class AbstractTopology(ShareableOrgMixin, TimeStampedEditableModel):
         label = self._escape_notification_text(self)
         return f"[{label}]({{notification.target_link}})"
 
-    def _record_parsing_error(self, error, fetched_config=None):
+    def _set_error_info(self, value):
+        self.error_info = value
+        if hasattr(self, "_loaded_state"):
+            self._loaded_state["error_info"] = value
+
+    def _record_error_info(self, error, fetched_config=None):
         if self._state.adding or not self.pk:
             return
         error_msg = str(error) or error.__class__.__name__
-        model = type(self)
-        config_filter = fetched_config or {
-            "url": self.url,
-            "parser": self.parser,
-            "strategy": self.strategy,
-        }
-        updated = model.objects.filter(
-            pk=self.pk, parsing_error="", **config_filter
-        ).update(parsing_error=error_msg, modified=now())
-        if updated:
-            self.parsing_error = error_msg
-            self._notify(
-                "error",
-                str(
+        config_filter = fetched_config or dict(
+            url=self.url, parser=self.parser, strategy=self.strategy
+        )
+        # A concurrent recovery may clear the stored error between the
+        # two attempts below, in which case the second records it again.
+        for attempt in range(2):
+            qs = type(self).objects.filter(pk=self.pk, **config_filter)
+            if qs.filter(error_info="").update(error_info=error_msg, modified=now()):
+                self._set_error_info(error_msg)
+                self._notify(
+                    "error",
                     _("Unable to fetch or parse topology data for %(link)s.")
-                    % {"link": self._format_target_link()}
-                ),
-                self._format_error_description(error_msg),
-            )
-            return
-        if (
-            model.objects.filter(pk=self.pk, **config_filter)
-            .exclude(parsing_error__in=["", error_msg])
-            .update(parsing_error=error_msg, modified=now())
-        ):
-            self.parsing_error = error_msg
-        elif (
-            self.parsing_error != error_msg
-            and model.objects.filter(
-                pk=self.pk, parsing_error=error_msg, **config_filter
-            ).exists()
-        ):
-            self.parsing_error = error_msg
+                    % {"link": self._format_target_link()},
+                    self._format_error_description(error_msg),
+                )
+                return
+            if qs.exclude(error_info__in=["", error_msg]).update(
+                error_info=error_msg, modified=now()
+            ):
+                self._set_error_info(error_msg)
+                return
+            if qs.filter(error_info=error_msg).exists():
+                # a concurrent process already recorded this error
+                self._set_error_info(error_msg)
+                return
 
     def get_topology_data(self, data=None):
         """
         gets latest topology data
         """
         track_error = self.strategy == "fetch" and data is None
-        fetched_config = {
-            "url": self.url,
-            "parser": self.parser,
-            "strategy": self.strategy,
-        }
+        fetched_config = dict(url=self.url, parser=self.parser, strategy=self.strategy)
         try:
             # if data is ``None`` it will be fetched from ``self.url``
             latest = self.parser_class(data=data, url=self.url, timeout=TIMEOUT)
         except NetdiffException as e:
             if track_error:
-                self._record_parsing_error(e, fetched_config=fetched_config)
+                self._record_error_info(e, fetched_config=fetched_config)
             raise
         # update topology attributes if needed
         changed_fields = []
@@ -240,48 +233,41 @@ class AbstractTopology(ShareableOrgMixin, TimeStampedEditableModel):
                 self.save()
             else:
                 self.save(update_fields=changed_fields + ["modified"])
-        recovered = False
         if track_error and not self._state.adding and self.pk:
-            recovered = bool(
+            recovered = (
                 type(self)
                 .objects.filter(pk=self.pk, **fetched_config)
-                .exclude(parsing_error="")
-                .update(parsing_error="", modified=now())
+                .exclude(error_info="")
+                .update(error_info="", modified=now())
             )
-        if recovered:
-            self.parsing_error = ""
-            self._notify(
-                "info",
-                str(
+            if recovered:
+                self._set_error_info("")
+                self._notify(
+                    "info",
                     _("Topology data for %(link)s is available again.")
-                    % {"link": self._format_target_link()}
-                ),
-                str(_("The previous topology parsing error has been resolved.")),
-            )
+                    % {"link": self._format_target_link()},
+                    str(_("The previous topology error has been resolved.")),
+                )
         return latest
+
+    def _sync_loaded_state(self, fields=None):
+        # reading deferred fields would trigger an additional query
+        tracked = set(self._TRACKED_FIELDS) - self.get_deferred_fields()
+        if fields is not None:
+            tracked &= set(fields)
+        loaded = getattr(self, "_loaded_state", {})
+        loaded.update({field: getattr(self, field) for field in tracked})
+        self._loaded_state = loaded
 
     @classmethod
     def from_db(cls, db, field_names, values, **kwargs):
         instance = super().from_db(db, field_names, values, **kwargs)
-        instance._loaded_fetch_config = {
-            field: values[field_names.index(field)]
-            for field in ("url", "parser", "strategy")
-            if field in field_names
-        }
+        instance._sync_loaded_state()
         return instance
 
     def refresh_from_db(self, using=None, fields=None, **kwargs):
         super().refresh_from_db(using=using, fields=fields, **kwargs)
-        loaded = getattr(self, "_loaded_fetch_config", {})
-        deferred = self.get_deferred_fields()
-        refreshed = (
-            {"url", "parser", "strategy"}
-            if fields is None
-            else {"url", "parser", "strategy"} & set(fields)
-        ) - deferred
-        for field in refreshed:
-            loaded[field] = getattr(self, field)
-        self._loaded_fetch_config = loaded
+        self._sync_loaded_state(fields=fields)
 
     def save(
         self,
@@ -290,21 +276,17 @@ class AbstractTopology(ShareableOrgMixin, TimeStampedEditableModel):
         using=None,
         update_fields=None,
     ):
+        """Preserves ``error_info`` unless the fetch configuration changed."""
         if self._state.adding or force_insert:
             if self.strategy != "fetch":
-                self.parsing_error = ""
+                self.error_info = ""
             super().save(
                 force_insert=force_insert,
                 force_update=force_update,
                 using=using,
                 update_fields=update_fields,
             )
-            deferred = self.get_deferred_fields()
-            self._loaded_fetch_config = {
-                field: getattr(self, field)
-                for field in ("url", "parser", "strategy")
-                if field not in deferred
-            }
+            self._sync_loaded_state()
             return
         deferred = self.get_deferred_fields()
         written = {"url", "parser", "strategy"}
@@ -313,25 +295,37 @@ class AbstractTopology(ShareableOrgMixin, TimeStampedEditableModel):
             written &= update_fields
         else:
             written -= deferred
-        loaded = getattr(self, "_loaded_fetch_config", {})
+        loaded = getattr(self, "_loaded_state", {})
         config_changed = any(
             field not in loaded or loaded[field] != getattr(self, field)
             for field in written
         )
         if config_changed:
-            self.parsing_error = ""
+            self.error_info = ""
             if update_fields is not None:
-                update_fields |= {"parsing_error"}
+                update_fields.add("error_info")
+        elif (
+            update_fields is None
+            and "error_info" not in deferred
+            and "error_info" in loaded
+            and self.error_info == loaded["error_info"]
+        ):
+            # an explicit update_fields prevents a stale instance from
+            # wiping a concurrently recorded error or recovery
+            update_fields = {
+                field.name
+                for field in self._meta.concrete_fields
+                if field != self._meta.pk and field.attname not in deferred
+            } - {"error_info"}
         super().save(
             force_insert=force_insert,
             force_update=force_update,
             using=using,
             update_fields=update_fields,
         )
-        if not hasattr(self, "_loaded_fetch_config"):
-            self._loaded_fetch_config = {}
-        for field in written:
-            self._loaded_fetch_config[field] = getattr(self, field)
+        self._sync_loaded_state(fields=written)
+        if update_fields is None or "error_info" in update_fields:
+            self._loaded_state["error_info"] = self.error_info
 
     def diff(self, data=None):
         """shortcut to netdiff.diff"""

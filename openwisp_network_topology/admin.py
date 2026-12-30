@@ -88,7 +88,7 @@ class TopologyAdmin(
         "version",
         "revision",
         "metric",
-        "parsing_error",
+        "error_info",
         "receive_url",
     ]
     copyable_fields = ["uuid"]
@@ -110,7 +110,7 @@ class TopologyAdmin(
         "version",
         "revision",
         "metric",
-        "parsing_error",
+        "error_info",
         "created",
     ]
     receive_url_name = "receive_topology"
@@ -124,8 +124,8 @@ class TopologyAdmin(
             # Receive URL cannot be created without an object.
             # Hence, remove the "receive_url" field.
             fields.remove("receive_url")
-        if not obj or not obj.parsing_error:
-            fields.remove("parsing_error")
+        if (not obj or not obj.error_info) and "error_info" in fields:
+            fields.remove("error_info")
         return fields
 
     def get_actions(self, request, action_location=None):
