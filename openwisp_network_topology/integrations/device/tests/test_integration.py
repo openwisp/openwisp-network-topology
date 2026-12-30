@@ -6,7 +6,7 @@ from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.core.management import call_command
 from django.db import transaction
-from django.test import TransactionTestCase
+from django.test import TransactionTestCase, override_settings
 from django.urls import reverse
 from django.utils.module_loading import import_string
 from openwisp_ipam.tests import CreateModelsMixin as SubnetIpamMixin
@@ -566,14 +566,20 @@ class TestAdmin(Base, TransactionTestCase):
         self._create_link(topology=topology, source=node1, target=node2)
         self.client.force_login(self.user_model.objects.get(username="admin"))
 
+    @override_settings(
+        CACHES={"default": {"BACKEND": "django.core.cache.backends.dummy.DummyCache"}}
+    )
     def test_node_change_list_queries(self):
         path = reverse("{0}_node_changelist".format(self.prefix))
-        with self.assertNumQueries(5):
+        with self.assertNumQueries(6):
             self.client.get(path)
 
+    @override_settings(
+        CACHES={"default": {"BACKEND": "django.core.cache.backends.dummy.DummyCache"}}
+    )
     def test_link_change_list_queries(self):
         path = reverse("{0}_link_changelist".format(self.prefix))
-        with self.assertNumQueries(5):
+        with self.assertNumQueries(6):
             self.client.get(path)
 
     def test_link_node_different_topology(self):

@@ -1136,6 +1136,14 @@ class TestParsingError(
             t.refresh_from_db()
             self.assertEqual(t.parsing_error, "")
 
+        with self.subTest("iterator update_fields saves url and clears error"):
+            t = set_error()
+            t.url = "http://127.0.0.1:9093"
+            t.save(update_fields=iter(["url"]))
+            t.refresh_from_db()
+            self.assertEqual(t.url, "http://127.0.0.1:9093")
+            self.assertEqual(t.parsing_error, "")
+
         with self.subTest("url change clears error on full save"):
             t = set_error()
             t.url = "http://127.0.0.1:9092"

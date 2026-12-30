@@ -309,7 +309,8 @@ class AbstractTopology(ShareableOrgMixin, TimeStampedEditableModel):
         deferred = self.get_deferred_fields()
         written = {"url", "parser", "strategy"}
         if update_fields is not None:
-            written &= set(update_fields)
+            update_fields = set(update_fields)
+            written &= update_fields
         else:
             written -= deferred
         loaded = getattr(self, "_loaded_fetch_config", {})
@@ -320,7 +321,7 @@ class AbstractTopology(ShareableOrgMixin, TimeStampedEditableModel):
         if config_changed:
             self.parsing_error = ""
             if update_fields is not None:
-                update_fields = set(update_fields) | {"parsing_error"}
+                update_fields |= {"parsing_error"}
         super().save(
             force_insert=force_insert,
             force_update=force_update,
