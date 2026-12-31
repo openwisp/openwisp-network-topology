@@ -3,6 +3,8 @@ from channels.routing import ProtocolTypeRouter, URLRouter
 from django.conf import settings
 from django.core.asgi import get_asgi_application
 
+django_asgi_app = get_asgi_application()
+
 if "openwisp_controller.geo" in settings.INSTALLED_APPS:
     from openwisp_controller.routing import get_routes as get_controller_routes
 else:
@@ -18,7 +20,7 @@ else:
         return get_connection_routes() + get_notification_routes()
 
 
-import openwisp_network_topology.routing
+import openwisp_network_topology.routing  # isort: skip  # noqa: E402
 
 application = ProtocolTypeRouter(
     {
@@ -28,6 +30,6 @@ application = ProtocolTypeRouter(
                 + get_controller_routes()
             )
         ),
-        "http": get_asgi_application(),
+        "http": django_asgi_app,
     }
 )
