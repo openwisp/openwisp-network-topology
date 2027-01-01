@@ -28,7 +28,10 @@ Logging
 ~~~~~~~
 
 The ``update_topology`` management command will automatically try to log
-errors.
+unexpected errors.
+
+Errors occurring while fetching or parsing the topology data are handled
+as described in :ref:`network_topology_fetch_error_handling`.
 
 For a good default ``LOGGING`` configuration refer to the `test settings
 <https://github.com/openwisp/openwisp-network-topology/blob/master/tests/settings.py#L89>`_.

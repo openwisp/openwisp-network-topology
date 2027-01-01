@@ -63,6 +63,8 @@ been removed:
 
     INSTALLED_APPS = [
         # ... other apps ...
+        # notifications
+        "openwisp_notifications",
         "openwisp_utils.admin_theme",
         # all-auth
         "django.contrib.sites",
@@ -85,6 +87,23 @@ been removed:
         # rest framework
         "rest_framework",
     ]
+
+.. note::
+
+    The dependency on ``openwisp_notifications`` was added in version 1.4
+    to notify administrators of topology fetch and parsing errors. Users
+    upgrading from 1.3 and earlier should:
+
+    1. Add ``"openwisp_notifications"`` before
+       ``"openwisp_utils.admin_theme"`` in ``INSTALLED_APPS``
+    2. Add
+       ``"openwisp_notifications.context_processors.notification_api_settings"``
+       to the ``context_processors`` list in ``TEMPLATES``
+    3. Add ``path("", include("openwisp_notifications.urls"))`` to the
+       root ``urls.py``
+    4. Generate a migration for the custom app with ``python manage.py
+       makemigrations <custom_app>``, then run ``python manage.py
+       migrate``
 
 For more information about how to work with django projects and django
 apps, please refer to the `django documentation
@@ -145,6 +164,7 @@ Add ``openwisp_utils.loaders.DependencyLoader`` to ``TEMPLATES`` in your
                     "django.template.context_processors.request",
                     "django.contrib.auth.context_processors.auth",
                     "django.contrib.messages.context_processors.messages",
+                    "openwisp_notifications.context_processors.notification_api_settings",
                 ],
             },
         }
@@ -320,6 +340,7 @@ Please read and replicate according to your project needs:
         # Add visualizer views in urls.py
         # path('topology/', include(get_visualizer_urls(views))),
         path("", include("openwisp_network_topology.urls")),
+        path("", include("openwisp_notifications.urls")),
         path("admin/", admin.site.urls),
     ]
 

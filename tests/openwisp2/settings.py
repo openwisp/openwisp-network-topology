@@ -29,6 +29,7 @@ INSTALLED_APPS = [
     "django.contrib.sessions",
     "django.contrib.messages",
     "django.contrib.staticfiles",
+    "openwisp_notifications",
     "openwisp_utils.admin_theme",
     # all-auth
     "django.contrib.sites",
@@ -41,7 +42,6 @@ INSTALLED_APPS = [
     "openwisp_controller.config",
     "openwisp_controller.connection",
     "openwisp_controller.geo",
-    "openwisp_notifications",
     "openwisp_ipam",
     "reversion",
     "sortedm2m",
@@ -126,6 +126,7 @@ TEMPLATES = [
                 "django.contrib.auth.context_processors.auth",
                 "django.contrib.messages.context_processors.messages",
                 "openwisp_utils.admin_theme.context_processor.menu_groups",
+                "openwisp_notifications.context_processors.notification_api_settings",
             ],
         },
     }

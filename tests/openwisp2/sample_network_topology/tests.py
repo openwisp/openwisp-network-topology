@@ -9,6 +9,9 @@ from openwisp_network_topology.tests.test_snapshot import (
     TestSnapshot as BaseTestSnapshot,
 )
 from openwisp_network_topology.tests.test_topology import (
+    TestErrorInfo as BaseTestErrorInfo,
+)
+from openwisp_network_topology.tests.test_topology import (
     TestTopology as BaseTestTopology,
 )
 from openwisp_network_topology.tests.test_users_integration import (
@@ -45,6 +48,10 @@ class TestTopology(BaseTestTopology):
     pass
 
 
+class TestErrorInfo(BaseTestErrorInfo):
+    pass
+
+
 class TestUtils(BaseTestUtils):
     pass
 
@@ -66,6 +73,7 @@ del BaseTestMultitenantAdmin
 del BaseTestApi
 del BaseTestLink
 del BaseTestNode
+del BaseTestErrorInfo
 del BaseTestSnapshot
 del BaseTestTopology
 del BaseTestUtils

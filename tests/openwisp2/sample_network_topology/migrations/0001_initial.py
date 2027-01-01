@@ -150,6 +150,10 @@ class Migration(migrations.Migration):
                     "metric",
                     models.CharField(blank=True, max_length=24, verbose_name="metric"),
                 ),
+                (
+                    "error_info",
+                    models.TextField(blank=True, verbose_name="error info"),
+                ),
                 ("details", models.CharField(blank=True, max_length=64, null=True)),
                 (
                     "organization",
