@@ -14,6 +14,7 @@ from openwisp_network_topology.tests.test_topology import (
 from openwisp_network_topology.tests.test_users_integration import (
     TestUsersIntegration as BaseTestUsersIntegration,
 )
+from openwisp_network_topology.tests.test_utils import TestApiUrls as BaseTestApiUrls
 from openwisp_network_topology.tests.test_utils import TestUtils as BaseTestUtils
 from openwisp_network_topology.tests.test_visualizer import (
     TestVisualizer as BaseTestVisualizer,
@@ -49,6 +50,10 @@ class TestUtils(BaseTestUtils):
     pass
 
 
+class TestApiUrls(BaseTestApiUrls):
+    pass
+
+
 class TestVisualizer(BaseTestVisualizer):
     pass
 
@@ -69,5 +74,6 @@ del BaseTestNode
 del BaseTestSnapshot
 del BaseTestTopology
 del BaseTestUtils
+del BaseTestApiUrls
 del BaseTestVisualizer
 del BaseTestUsersIntegration
