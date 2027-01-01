@@ -11,7 +11,8 @@ def get_model(apps, app_name, model):
     return apps.get_model(model_label, model)
 
 
-# TODO: Remove in 1.4. Retained only for backward-compatible pre-squash migrations.
+# TODO: Remove once upgrades from pre-1.4 releases are no longer supported.
+# Retained only for backward-compatible pre-squash migrations.
 def migrate_addresses(apps, schema_editor):
     Node = get_model(apps, "topology", "Node")
     for node in Node.objects.iterator():
@@ -23,7 +24,8 @@ def migrate_addresses(apps, schema_editor):
         node.save()
 
 
-# TODO: Remove in 1.4. Retained only for backward-compatible pre-squash migrations.
+# TODO: Remove once upgrades from pre-1.4 releases are no longer supported.
+# Retained only for backward-compatible pre-squash migrations.
 def migrate_openvpn_ids_0012(apps, schema_editor):
     Node = get_model(apps, "topology", "Node")
     queryset = Node.objects.filter(topology__parser="netdiff.OpenvpnParser")
@@ -43,7 +45,8 @@ def migrate_openvpn_ids_0012(apps, schema_editor):
         node.save()
 
 
-# TODO: Remove in 1.4. Retained only for backward-compatible pre-squash migrations.
+# TODO: Remove once upgrades from pre-1.4 releases are no longer supported.
+# Retained only for backward-compatible pre-squash migrations.
 def fix_link_properties(apps, schema_editor):
     Link = get_model(apps, "topology", "Link")
     for link in Link.objects.all():

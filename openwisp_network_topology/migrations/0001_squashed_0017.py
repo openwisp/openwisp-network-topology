@@ -2,7 +2,7 @@
 # flake8: noqa
 # Squashed migrations 0001-0017 for faster fresh installations.
 # Original migration files are retained for backward-compatible upgrades
-# and will be removed in 1.4.
+# and can be removed once upgrades from pre-1.4 releases are no longer supported.
 
 import re
 import uuid
